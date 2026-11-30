@@ -1,0 +1,6 @@
+{
+  "name": "LoyalChat",
+  "description": "Modern social messaging, voice & video calling, and community news platform UI prototype.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

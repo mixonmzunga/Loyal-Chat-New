@@ -1,0 +1,1368 @@
+# PROJECT: LOYALCHAT — COMPLETE BACKEND INTEGRATION
+
+## MASTER DEVELOPMENT PROMPT
+
+Upgrade my existing LoyalChat application from a frontend-only prototype into a fully functional, database-backed social networking and messaging application.
+
+This is Phase 2 of the existing LoyalChat project.
+
+The original LoyalChat UI development prompt is the foundation of this project. Study the entire existing codebase and preserve all the screens, layouts, components, navigation, branding, and responsive behavior already implemented.
+
+**DO NOT rebuild the application. DO NOT redesign the UI. DO NOT replace existing pages with generic templates.**
+
+Your responsibility is to connect the existing application to a real backend using:
+
+- Firebase Authentication for real phone-number OTP verification.
+- Supabase PostgreSQL for the complete social networking database.
+- Supabase Storage for images, videos, profile pictures, and chat attachments.
+- Supabase Realtime for live messages and social updates.
+- Supabase Row Level Security (RLS) for database security.
+- Supabase Edge Functions where secure server-side operations are required.
+
+The final result must be a real working application, not a demonstration using fake data.
+
+---
+
+# 1. CRITICAL INSTRUCTIONS — PRESERVE THE EXISTING APPLICATION
+
+Before writing or modifying code:
+
+1. Inspect the complete existing project.
+2. Identify its framework, programming language, package manager, routing system, and current architecture.
+3. Identify all existing pages and reusable components.
+4. Identify all existing authentication screens and their current form fields.
+5. Identify the current mock data and where it is used.
+6. Identify existing navigation and state-management logic.
+7. Determine how the application currently handles images and other media.
+
+Use the existing technology stack. Do not migrate the application to another framework.
+
+Preserve:
+
+- The LoyalChat logo and its original speech-bubble shape.
+- The approved blue-gradient logo treatment.
+- Primary Blue: #087BF0.
+- Sky Blue: #38BDF8.
+- Bright Blue: #00A8FF.
+- Deep Navy: #102A56.
+- Light Blue Background: #EFF8FF.
+- Pale Blue: #F5FAFF.
+- White surfaces and existing blue visual accents.
+- Existing typography, spacing, rounded cards, shadows, icons, and backgrounds.
+- Splash screen and onboarding screens.
+- Sign-up, sign-in, and phone verification screens.
+- Home, Chats, News, Profile, Calls, Settings, and every additional screen.
+- Existing responsive layouts for Android phones, tablets, laptops, and desktop screens.
+
+Do not introduce green as a primary theme color.
+
+Do not remove existing functionality simply because it has not yet been connected to a backend.
+
+Only change UI elements when absolutely necessary to connect an existing feature to its real functionality. Even then, preserve the original design.
+
+---
+
+# 2. BACKEND ARCHITECTURE
+
+Implement the following architecture.
+
+## A. Firebase Authentication
+
+Firebase is responsible ONLY for user identity and phone-number verification.
+
+Use Firebase Authentication Phone Number Sign-in.
+
+Required functionality:
+
+- Register using a phone number.
+- Send a real OTP SMS.
+- Verify the six-digit OTP.
+- Sign in using a verified phone number.
+- Maintain an authenticated session.
+- Restore the session when the application is reopened.
+- Sign out securely.
+- Handle expired OTP codes.
+- Handle incorrect OTP codes.
+- Handle SMS delivery errors.
+- Handle resend-code countdowns.
+- Prevent excessive verification requests.
+- Handle users who already have an account.
+- Handle users who have not completed their profile.
+
+Use Firebase's official SDK and supported phone authentication flow for the project's existing platform.
+
+For web applications, implement Firebase reCAPTCHA verification and the correct authorized-domain configuration.
+
+For Android applications, use the official Firebase Android phone authentication flow and configure the required application verification.
+
+Do not create fake OTP codes.
+
+Do not automatically accept a verification code.
+
+Do not show a successful authentication message until Firebase confirms successful verification.
+
+Phone numbers must be normalized into international E.164 format. The default country selection should remain Malawi (+265), while supporting other countries.
+
+## B. Supabase
+
+Supabase will manage the complete LoyalChat social networking backend.
+
+Use:
+
+- PostgreSQL database.
+- Supabase JavaScript SDK if the existing application uses JavaScript or TypeScript.
+- Supabase Storage.
+- Supabase Realtime.
+- Supabase Edge Functions where necessary.
+- Supabase migrations for database structure.
+- Row Level Security on all exposed tables and storage buckets.
+
+Do not use Firebase Firestore as the main social networking database.
+
+Do not create duplicate databases.
+
+Supabase PostgreSQL must be the single source of truth for LoyalChat's social networking data.
+
+## C. Connect Firebase to Supabase
+
+Configure Supabase's official Firebase third-party authentication integration.
+
+The Supabase project must trust the correct Firebase project ID.
+
+Configure the Supabase client to provide the current Firebase ID token through the supported access-token callback.
+
+Conceptual JavaScript/TypeScript pattern:
+
+```typescript
+const supabase = createClient(
+  SUPABASE_URL,
+  SUPABASE_PUBLISHABLE_KEY,
+  {
+    accessToken: async () => {
+      const user = firebaseAuth.currentUser;
+
+      if (!user) return null;
+
+      return await user.getIdToken();
+    }
+  }
+);
+```
+
+Adapt this example to the actual SDK version and framework used in the project.
+
+Important requirements:
+
+- Firebase remains responsible for sign-in and sign-out.
+- Supabase must validate Firebase-issued tokens through its third-party authentication integration.
+- Never treat the Supabase publishable key as a secret.
+- Never expose the Supabase service-role key in frontend code.
+- Never expose Firebase Admin SDK credentials in frontend code.
+- Use Firebase Admin SDK only in a trusted server-side environment when assigning custom claims or performing privileged identity operations.
+- Assign the required authenticated role claim securely to Firebase users before accessing protected Supabase resources.
+- Do not allow clients to assign their own privileged claims.
+- Ensure Supabase RLS policies verify the trusted Firebase project and authenticated role.
+- Use the Firebase token subject (`sub`, Firebase UID) to identify the authenticated user in database policies.
+- Do not assume Firebase UIDs are UUIDs. Store Firebase UIDs as text.
+- Use internal PostgreSQL UUID primary keys for database records where appropriate.
+- Maintain a reliable mapping between the internal user profile and Firebase UID.
+
+Follow the current official Supabase Firebase integration documentation and do not invent unsupported authentication methods.
+
+---
+
+# 3. FIREBASE AND SUPABASE CONFIGURATION
+
+Create a clean configuration structure using environment variables.
+
+Create an `.env.example` file containing the required variable names, such as:
+
+```env
+VITE_FIREBASE_API_KEY=
+VITE_FIREBASE_AUTH_DOMAIN=
+VITE_FIREBASE_PROJECT_ID=
+VITE_FIREBASE_STORAGE_BUCKET=
+VITE_FIREBASE_MESSAGING_SENDER_ID=
+VITE_FIREBASE_APP_ID=
+
+VITE_SUPABASE_URL=
+VITE_SUPABASE_PUBLISHABLE_KEY=
+```
+
+Adapt the variable naming to the existing framework.
+
+Do not put private keys, service-role keys, service-account JSON, or administrator credentials in frontend environment variables.
+
+Configure server-side secrets separately for any Edge Functions or trusted backend services.
+
+Create reusable configuration files:
+
+- Firebase initialization.
+- Supabase client initialization.
+- Authentication service.
+- User/profile service.
+- Chat service.
+- Messaging service.
+- Group service.
+- News/post service.
+- Comment service.
+- Notification service.
+- Upload service.
+- Search service.
+- Follow/connection service.
+
+Keep backend logic separate from presentation components.
+
+---
+
+# 4. COMPLETE DATABASE DESIGN
+
+Create the database using Supabase SQL migrations.
+
+Use UUID primary keys for internal records, foreign keys, indexes, timestamps, constraints, and appropriate deletion behavior.
+
+Use `timestamptz` for timestamps.
+
+Store Firebase UIDs as text.
+
+Create the following tables.
+
+## A. profiles
+
+Store the application profile associated with each Firebase account.
+
+Fields:
+
+- id: UUID primary key.
+- firebase_uid: text, unique, not null.
+- phone_number: text, unique, not null.
+- full_name: text.
+- username: text, unique.
+- bio: text.
+- avatar_url: text.
+- cover_image_url: text.
+- location: text.
+- is_verified: boolean.
+- is_online: boolean.
+- last_seen_at: timestamptz.
+- profile_visibility: text.
+- created_at.
+- updated_at.
+
+A Firebase account must have one corresponding LoyalChat profile.
+
+Never allow users to edit their Firebase UID or assign themselves a verified badge.
+
+Keep phone numbers private. Do not expose them through public profile queries unless the user explicitly authorizes access.
+
+## B. user_settings
+
+Fields:
+
+- id.
+- user_id.
+- last_seen_visibility.
+- profile_visibility.
+- message_notifications.
+- call_notifications.
+- news_notifications.
+- language.
+- theme.
+- created_at.
+- updated_at.
+
+## C. conversations
+
+Support private and group conversations.
+
+Fields:
+
+- id.
+- type: direct or group.
+- title.
+- description.
+- avatar_url.
+- created_by.
+- last_message_at.
+- created_at.
+- updated_at.
+
+## D. conversation_members
+
+Fields:
+
+- id.
+- conversation_id.
+- user_id.
+- role.
+- joined_at.
+- last_read_at.
+- is_muted.
+- is_archived.
+- is_favorite.
+
+Enforce membership rules and prevent duplicate membership records.
+
+## E. messages
+
+Fields:
+
+- id.
+- conversation_id.
+- sender_id.
+- message_type.
+- content.
+- attachment_url.
+- attachment_type.
+- reply_to_message_id.
+- created_at.
+- updated_at.
+- deleted_at.
+
+Support:
+
+- Text messages.
+- Image messages.
+- Video messages.
+- File attachments.
+- Voice-note attachments.
+- Replies.
+- Message deletion.
+- Message editing.
+- Read status.
+- Delivery status.
+
+Use additional normalized tables where appropriate for message receipts, reactions, and attachments.
+
+## F. message_receipts
+
+Fields:
+
+- id.
+- message_id.
+- user_id.
+- delivered_at.
+- read_at.
+
+## G. message_reactions
+
+Fields:
+
+- id.
+- message_id.
+- user_id.
+- emoji.
+- created_at.
+
+Prevent duplicate reactions from the same user for the same message and emoji.
+
+## H. posts
+
+Fields:
+
+- id.
+- user_id.
+- content.
+- media_url.
+- media_type.
+- audience.
+- location.
+- created_at.
+- updated_at.
+- deleted_at.
+
+Support multiple media attachments through a separate post_media table where appropriate.
+
+## I. post_media
+
+Fields:
+
+- id.
+- post_id.
+- media_url.
+- media_type.
+- display_order.
+- created_at.
+
+## J. post_likes
+
+Fields:
+
+- id.
+- post_id.
+- user_id.
+- created_at.
+
+Enforce one like per user per post.
+
+## K. comments
+
+Fields:
+
+- id.
+- post_id.
+- user_id.
+- parent_comment_id.
+- content.
+- created_at.
+- updated_at.
+- deleted_at.
+
+Support replies to comments.
+
+## L. comment_likes
+
+Fields:
+
+- id.
+- comment_id.
+- user_id.
+- created_at.
+
+## M. follows
+
+Fields:
+
+- id.
+- follower_id.
+- following_id.
+- created_at.
+
+Prevent users from following themselves and prevent duplicate follow relationships.
+
+## N. groups
+
+Fields:
+
+- id.
+- name.
+- description.
+- avatar_url.
+- cover_url.
+- created_by.
+- privacy.
+- created_at.
+- updated_at.
+
+## O. group_members
+
+Fields:
+
+- id.
+- group_id.
+- user_id.
+- role.
+- joined_at.
+- status.
+
+Support owner, admin, moderator, and member roles.
+
+## P. notifications
+
+Fields:
+
+- id.
+- recipient_id.
+- actor_id.
+- type.
+- title.
+- body.
+- reference_type.
+- reference_id.
+- is_read.
+- created_at.
+
+Support notifications for:
+
+- New messages.
+- New followers.
+- Likes.
+- Comments.
+- Comment replies.
+- Group invitations.
+- Group activity.
+- Relevant account updates.
+
+## Q. saved_posts
+
+Fields:
+
+- id.
+- user_id.
+- post_id.
+- created_at.
+
+## R. blocked_users
+
+Fields:
+
+- id.
+- blocker_id.
+- blocked_id.
+- created_at.
+
+Prevent self-blocking and duplicate block records.
+
+## S. calls
+
+Create call-history records for the existing call history interface.
+
+Fields:
+
+- id.
+- caller_id.
+- receiver_id.
+- call_type.
+- status.
+- started_at.
+- ended_at.
+- duration_seconds.
+- created_at.
+
+IMPORTANT: This database integration does not automatically provide real voice/video calling. Keep the existing calling screens and controls as mockups unless a separate real calling service is implemented and explicitly configured.
+
+## T. reports
+
+Allow users to report posts, comments, messages, groups, and profiles.
+
+Fields:
+
+- id.
+- reporter_id.
+- target_type.
+- target_id.
+- reason.
+- description.
+- status.
+- created_at.
+
+## U. user_devices
+
+Prepare for future push notifications.
+
+Fields:
+
+- id.
+- user_id.
+- device_token.
+- platform.
+- created_at.
+- updated_at.
+
+Never store sensitive authentication credentials in this table.
+
+---
+
+# 5. DATABASE RELATIONSHIPS AND PERFORMANCE
+
+Implement all appropriate relationships.
+
+Examples:
+
+- One profile belongs to one Firebase UID.
+- One user can create many posts.
+- One user can create many comments.
+- One post can have many comments.
+- One post can have many likes.
+- One user can follow many users.
+- One conversation can have many members.
+- One conversation can have many messages.
+- One message belongs to one sender.
+- One group can have many members.
+- One user can receive many notifications.
+
+Add indexes for frequently queried columns, including:
+
+- firebase_uid.
+- username.
+- phone_number.
+- conversation_id.
+- sender_id.
+- recipient_id.
+- user_id.
+- post_id.
+- created_at.
+- follower_id.
+- following_id.
+
+Use database constraints to protect data integrity.
+
+Use pagination for posts, messages, comments, followers, and notifications.
+
+Avoid fetching an entire social feed or conversation history at once.
+
+Use efficient queries and avoid unnecessary repeated database requests.
+
+---
+
+# 6. ROW LEVEL SECURITY — CRITICAL
+
+Enable RLS on every exposed table.
+
+Create restrictive policies based on the authenticated Firebase user's trusted JWT claims.
+
+Use the Firebase UID claim (`auth.jwt()->>'sub'`) to identify the current user and compare it against the appropriate `firebase_uid` or profile relationship.
+
+Verify the expected Firebase project and authenticated role.
+
+Do not assume that hiding a button in the frontend is security.
+
+Required security rules:
+
+PROFILES:
+- Authenticated users may view permitted public profile information.
+- Users may update only their own profile.
+- Users cannot modify their Firebase UID.
+- Users cannot modify their verified status.
+- Private phone numbers must not be publicly exposed.
+
+CONVERSATIONS:
+- Only conversation members may view a conversation.
+- Only authorized members may access its messages.
+- Only authorized users may create or modify membership records.
+- Group administration actions must respect member roles.
+
+MESSAGES:
+- Only conversation members may read messages.
+- Only authorized senders may create messages.
+- Users may edit or delete only their own messages, subject to application rules.
+- Message receipts must be restricted to the relevant conversation participants.
+
+POSTS:
+- Users may create posts under their own account.
+- Users may update and delete their own posts.
+- Private or restricted posts must respect their audience and visibility settings.
+
+LIKES AND COMMENTS:
+- Authenticated users may create their own likes and comments.
+- Users may remove their own likes.
+- Users may edit or delete their own comments.
+- Private post visibility must also apply to likes and comments.
+
+FOLLOWS:
+- Users may create and remove their own follow relationships.
+- Users cannot create relationships on behalf of another user.
+
+GROUPS:
+- Membership, invitations, and management must respect group privacy and member roles.
+
+NOTIFICATIONS:
+- Users may read and update only their own notifications.
+- Users must not create notifications for arbitrary recipients directly from the client.
+
+BLOCKING:
+- Users may manage their own blocked-user records.
+- Blocked relationships must be respected by chat, profile, search, and feed operations.
+
+STORAGE:
+- Apply access restrictions to every storage bucket.
+- Public assets may be read publicly where intended.
+- Private attachments must only be accessible to authorized users.
+- Users may upload only to their own permitted storage paths.
+- Validate file size and allowed MIME types.
+
+Do not create unrestricted policies such as `USING (true)` for private data.
+
+Do not expose the Supabase service-role key to the client.
+
+If privileged operations are necessary, implement them through secure Edge Functions that verify the caller's identity and permissions.
+
+---
+
+# 7. USER REGISTRATION AND AUTHENTICATION FLOW
+
+Connect the existing LoyalChat sign-up and phone verification screens.
+
+REGISTRATION:
+
+1. User opens Sign Up.
+2. User enters full name.
+3. User selects country.
+4. User enters phone number.
+5. Application validates and normalizes the number.
+6. User accepts the Terms and Privacy Policy.
+7. Firebase sends an actual OTP SMS.
+8. Application opens the existing verification screen.
+9. User enters the OTP.
+10. Firebase verifies the OTP.
+11. Application obtains the authenticated Firebase user and ID token.
+12. Supabase accepts the Firebase token through its configured third-party integration.
+13. Application checks whether the corresponding profile already exists.
+14. If it does not exist, create the user's profile securely.
+15. If it exists, load the existing profile.
+16. If required profile information is missing, complete the profile setup.
+17. Navigate to the existing LoyalChat Home screen.
+
+SIGN IN:
+
+1. User enters their phone number.
+2. Firebase sends an OTP.
+3. User enters the OTP.
+4. Firebase verifies the code.
+5. Application retrieves the user's profile from Supabase.
+6. Navigate to Home if the profile is complete.
+7. Otherwise, continue profile completion.
+
+SESSION MANAGEMENT:
+
+- Restore the Firebase session after application reload.
+- Keep Supabase requests synchronized with the latest Firebase ID token.
+- Handle expired tokens.
+- Refresh tokens when required.
+- Handle sign-out properly.
+- Clear user-specific cached data when signing out.
+- Prevent unauthenticated access to protected application pages.
+
+LOGOUT:
+
+- Sign out from Firebase.
+- Clear user-specific local state and cached data.
+- Navigate to the existing authentication entry screen.
+
+Never trust a frontend-only `isLoggedIn` flag as proof of authentication.
+
+---
+
+# 8. CONNECT THE EXISTING UI TO REAL DATA
+
+Replace mock data with real Supabase queries throughout the existing application.
+
+Do not delete the mock data files immediately. Keep development seed data separate from production data.
+
+## HOME DASHBOARD
+
+Connect:
+
+- Current user's profile.
+- Online friends.
+- Recent conversations.
+- Unread message counts.
+- Suggested users.
+- Trending posts.
+- Notifications.
+
+Show loading, empty, and error states using the existing design language.
+
+## CHATS PAGE
+
+Connect:
+
+- Conversation list.
+- Direct conversations.
+- Group conversations.
+- Last message.
+- Last message timestamp.
+- Unread counts.
+- Favorites.
+- Search.
+- Unread filters.
+- Group filters.
+
+A user must only see conversations they belong to.
+
+## INDIVIDUAL CHAT
+
+Implement:
+
+- Real message sending.
+- Real message retrieval.
+- Live message updates.
+- Message timestamps.
+- Message editing.
+- Message deletion.
+- Message reactions.
+- Replies.
+- Read receipts.
+- Attachment previews.
+- Pagination for older messages.
+
+Use Supabase Realtime subscriptions for new messages and relevant conversation changes.
+
+Do not create duplicate messages when a realtime event arrives.
+
+Ensure subscriptions are removed when leaving a conversation.
+
+Use optimistic UI carefully: if a message fails to send, show the failure and allow retrying.
+
+## GROUP CHAT
+
+Implement:
+
+- Create group.
+- Update group details.
+- Add members.
+- Remove members according to permissions.
+- Leave group.
+- Display member lists.
+- Group roles.
+- Group messages.
+- Group avatar uploads.
+- Group information.
+
+Respect group privacy and role permissions.
+
+## CALLS
+
+Connect the call history screen to the calls table where appropriate.
+
+Keep the existing call interface and controls visually unchanged.
+
+Do not falsely display real active calls or claim voice/video calling works unless an actual calling provider is implemented.
+
+## NEWS FEED
+
+Connect:
+
+- For You.
+- Following.
+- Trending.
+- Latest.
+- Real posts.
+- User profiles.
+- Post images and videos.
+- Likes.
+- Comments.
+- Shares where implemented.
+- Pagination.
+- Search.
+
+Do not show seeded mock posts as if they were real community posts in production.
+
+## CREATE POST
+
+Implement:
+
+- Create text posts.
+- Upload photos.
+- Upload videos.
+- Add multiple media attachments.
+- Select audience.
+- Add location when supported.
+- Preview media.
+- Publish posts.
+- Edit own posts.
+- Delete own posts.
+
+Display real upload progress and meaningful errors.
+
+## POST DETAILS AND COMMENTS
+
+Implement:
+
+- Real post details.
+- Comment creation.
+- Comment editing and deletion.
+- Replies.
+- Comment likes.
+- Real-time comment updates where appropriate.
+- Pagination.
+
+## PROFILE
+
+Connect:
+
+- Current profile.
+- Username.
+- Bio.
+- Location.
+- Avatar.
+- Cover image.
+- Posts.
+- Photos.
+- Videos.
+- Followers.
+- Following.
+
+Implement profile editing and save changes to Supabase.
+
+Ensure that private profile information remains private.
+
+## FOLLOWERS AND FOLLOWING
+
+Implement:
+
+- Follow.
+- Unfollow.
+- Followers list.
+- Following list.
+- Follow counts.
+- Suggested users.
+- Follow notifications.
+
+Prevent duplicate follows.
+
+## SEARCH AND DISCOVER
+
+Implement database-backed search for:
+
+- People.
+- Usernames.
+- Groups.
+- Posts.
+- Trending topics.
+
+Use pagination and respect profile visibility and blocked-user restrictions.
+
+## NOTIFICATIONS
+
+Connect the existing notification page to Supabase.
+
+Implement:
+
+- Load notifications.
+- Mark one notification as read.
+- Mark all as read.
+- Display unread counts.
+- Open the relevant post, profile, or conversation when a notification is selected.
+
+Generate notifications through trusted backend operations or secure database functions, not arbitrary client-side inserts.
+
+## SETTINGS
+
+Connect the existing settings screens to `user_settings`.
+
+Implement:
+
+- Privacy preferences.
+- Last-seen visibility.
+- Notification preferences.
+- Language selection.
+- Theme selection.
+- Account settings.
+- Logout.
+
+---
+
+# 9. SUPABASE STORAGE
+
+Create the required storage buckets.
+
+Recommended buckets:
+
+1. `avatars`
+2. `covers`
+3. `post-media`
+4. `chat-attachments`
+5. `group-media`
+
+Implement:
+
+- Upload.
+- Preview.
+- Replace.
+- Delete.
+- File validation.
+- Upload progress.
+- Error handling.
+- Correct access policies.
+
+Use unique file names and user-specific folder paths.
+
+For example:
+
+`avatars/{firebase_uid}/profile-image.jpg`
+
+`covers/{firebase_uid}/cover-image.jpg`
+
+`post-media/{firebase_uid}/{file_name}`
+
+`chat-attachments/{conversation_id}/{file_name}`
+
+Do not trust a file extension alone. Validate MIME type and size.
+
+Use public URLs only for assets intended to be publicly accessible. Use signed URLs or authenticated access for private media.
+
+Do not store large binary files directly in PostgreSQL. Store file references and metadata in database tables.
+
+---
+
+# 10. REALTIME FUNCTIONALITY
+
+Use Supabase Realtime for:
+
+- New messages.
+- Conversation updates.
+- Message receipts.
+- New comments.
+- Relevant post interactions.
+- Notifications.
+- Online status changes where appropriate.
+
+Requirements:
+
+- Subscribe only to data the current user is allowed to access.
+- Clean up subscriptions.
+- Avoid duplicate events.
+- Handle reconnecting.
+- Handle network disconnection.
+- Refresh data after reconnecting.
+- Do not use unrestricted broadcast channels for private conversations.
+
+Use database-backed presence or a carefully designed presence mechanism for online status.
+
+Do not assume that a user is offline simply because their browser closed without sending a status update.
+
+---
+
+# 11. SOCIAL NETWORKING BUSINESS LOGIC
+
+Implement the following rules consistently.
+
+- A user cannot like the same post twice.
+- A user cannot follow themselves.
+- A user cannot join a private group without authorization.
+- A user cannot access a conversation they do not belong to.
+- A user cannot edit another user's profile.
+- A user cannot delete another user's post.
+- A user cannot mark another user's notifications as read.
+- A user cannot access private attachments without permission.
+- Blocked users must be handled consistently across discovery, profiles, feeds, and messaging.
+- Deleting or deactivating accounts must follow a deliberate data-retention and deletion policy.
+- Enforce important rules in the database or trusted backend, not only in frontend code.
+
+---
+
+# 12. LOADING, EMPTY, AND ERROR STATES
+
+Every backend-connected screen must handle:
+
+- Loading.
+- No results.
+- No internet connection.
+- Authentication expired.
+- Permission denied.
+- Upload failure.
+- Database request failure.
+- Realtime disconnection.
+- Invalid form input.
+- Duplicate username.
+- Duplicate account.
+- Missing profile.
+- Deleted content.
+
+Preserve the existing LoyalChat visual identity when presenting these states.
+
+Do not leave the interface frozen or blank when a request fails.
+
+Use clear error messages that users can understand.
+
+---
+
+# 13. SECURITY AND PRIVACY
+
+Treat security as a core part of the implementation.
+
+Requirements:
+
+- Firebase phone authentication must be real.
+- Supabase must trust only the configured Firebase project.
+- RLS must protect every exposed table.
+- Storage policies must protect private media.
+- Validate all user inputs.
+- Validate file uploads.
+- Prevent unauthorized access.
+- Prevent users from changing protected fields.
+- Prevent privilege escalation.
+- Do not trust client-supplied user IDs when determining ownership.
+- Use trusted JWT claims to establish the current identity.
+- Use server-side functions for privileged actions.
+- Never expose service-role keys or Firebase Admin credentials.
+- Never log OTP codes or private authentication tokens.
+- Do not return private phone numbers in public search results.
+- Add appropriate abuse protections and rate limits for sensitive operations.
+
+Create a clear privacy model for public, followers-only, group-only, and private content where supported by the existing UI.
+
+---
+
+# 14. PRODUCTION DATA AND DEVELOPMENT SEEDING
+
+Create separate development seed data for:
+
+- Sample users.
+- Sample conversations.
+- Sample groups.
+- Sample messages.
+- Sample posts.
+- Sample comments.
+- Sample notifications.
+
+Do not automatically insert fake production users or fake social activity into real user accounts.
+
+The application should show genuine database data after deployment.
+
+For a new account with no activity, display professional empty states rather than fabricated conversations or fake followers.
+
+Keep sample data available for local development and testing.
+
+---
+
+# 15. CODE ORGANIZATION
+
+Keep the code modular.
+
+Use a structure appropriate to the existing project, with clear separation for:
+
+- Firebase.
+- Supabase.
+- Authentication.
+- Database queries.
+- Realtime subscriptions.
+- Storage.
+- Services.
+- Hooks or state management.
+- Pages.
+- Components.
+- Types.
+- Utilities.
+- Validation.
+- Migrations.
+- Edge Functions.
+- Tests.
+
+Create reusable service functions rather than writing database queries directly inside every UI component.
+
+Create typed database models where the framework supports them.
+
+Avoid unnecessary duplication.
+
+Do not introduce packages that conflict with the existing project.
+
+---
+
+# 16. DATABASE MIGRATIONS AND SETUP DOCUMENTATION
+
+Generate actual SQL migration files for the entire database.
+
+Include:
+
+- Tables.
+- Relationships.
+- Constraints.
+- Indexes.
+- Triggers where necessary.
+- Functions where necessary.
+- RLS enablement.
+- RLS policies.
+- Storage bucket setup.
+- Storage policies.
+- Realtime publication configuration where required.
+
+Do not simply describe the SQL. Create the actual migration files in the project.
+
+Create a README section titled:
+
+LOYALCHAT BACKEND SETUP
+
+Document exactly how to:
+
+1. Create a Firebase project.
+2. Register the existing application with Firebase.
+3. Enable Phone Authentication.
+4. Configure SMS region restrictions and allow Malawi (+265) for testing.
+5. Configure the required authorized domains for web deployments.
+6. Configure Android application verification if applicable.
+7. Connect the Firebase project to Supabase under Third-Party Authentication.
+8. Configure the trusted Firebase project ID.
+9. Configure the required authenticated role claim securely.
+10. Create a Supabase project.
+11. Apply the SQL migrations.
+12. Create storage buckets and policies.
+13. Configure environment variables.
+14. Deploy required Edge Functions.
+15. Run the application.
+16. Test real OTP verification.
+17. Test the complete social networking functionality.
+
+Never pretend a cloud project has been configured if you do not have access to it.
+
+---
+
+# 17. TESTING REQUIREMENTS
+
+Create meaningful tests for critical functionality.
+
+Test at minimum:
+
+AUTHENTICATION:
+- New user registration.
+- Existing user sign-in.
+- Incorrect OTP.
+- Expired OTP.
+- Resend OTP.
+- Session restoration.
+- Logout.
+- Unauthenticated route protection.
+
+PROFILES:
+- Profile creation.
+- Profile editing.
+- Username uniqueness.
+- Avatar upload.
+- Privacy restrictions.
+
+MESSAGING:
+- Create direct conversation.
+- Send message.
+- Receive realtime message.
+- Read receipts.
+- Edit message.
+- Delete message.
+- Unauthorized conversation access.
+
+GROUPS:
+- Create group.
+- Add members.
+- Remove members.
+- Leave group.
+- Role restrictions.
+
+SOCIAL FEED:
+- Create post.
+- Upload media.
+- Like and unlike.
+- Comment.
+- Reply.
+- Edit and delete own content.
+- Follow and unfollow.
+- Search and pagination.
+
+SECURITY:
+- User A cannot access User B's private data.
+- Non-members cannot read private conversations.
+- Users cannot edit other users' profiles.
+- Users cannot modify protected fields.
+- Private storage files cannot be accessed by unauthorized users.
+
+Do not report a test as passed unless it has actually been run successfully.
+
+---
+
+# 18. IMPLEMENTATION ORDER
+
+Complete the project in controlled stages.
+
+PHASE 1 — PROJECT INSPECTION
+- Inspect the current application.
+- Identify the technology stack.
+- Preserve all UI components.
+- Create a backend integration plan.
+
+PHASE 2 — DATABASE
+- Configure Supabase.
+- Create SQL migrations.
+- Create relationships and indexes.
+- Implement RLS policies.
+- Configure storage buckets.
+
+PHASE 3 — AUTHENTICATION
+- Configure Firebase.
+- Implement phone registration.
+- Implement OTP verification.
+- Implement sign-in and sign-out.
+- Connect Firebase identity to Supabase.
+- Implement session restoration.
+
+PHASE 4 — USER PROFILES
+- Create profiles.
+- Edit profiles.
+- Upload avatars and cover images.
+- Implement privacy settings.
+
+PHASE 5 — MESSAGING
+- Direct conversations.
+- Group conversations.
+- Message sending.
+- Realtime messages.
+- Receipts and reactions.
+- Attachments.
+
+PHASE 6 — SOCIAL NETWORKING
+- News feed.
+- Post creation.
+- Media uploads.
+- Likes.
+- Comments.
+- Replies.
+- Followers and following.
+- Search and discovery.
+
+PHASE 7 — NOTIFICATIONS AND SETTINGS
+- In-app notifications.
+- Read/unread states.
+- User settings.
+- Privacy controls.
+
+PHASE 8 — TESTING AND HARDENING
+- Run tests.
+- Fix errors.
+- Test RLS.
+- Test uploads.
+- Test realtime.
+- Test mobile, tablet, and desktop layouts.
+- Remove production use of mock data.
+
+Do not skip phases or claim completion without implementation.
+
+---
+
+# 19. FINAL ACCEPTANCE CRITERIA
+
+The project is complete only when:
+
+1. Existing LoyalChat UI has been preserved.
+2. Firebase sends real phone verification SMS.
+3. OTP verification works.
+4. Users can register and sign in.
+5. Firebase identity is accepted by Supabase.
+6. User profiles are saved in PostgreSQL.
+7. User profiles can be edited.
+8. Users can upload profile pictures and cover photos.
+9. Users can create and view posts.
+10. Users can like and comment on posts.
+11. Users can follow and unfollow people.
+12. Users can search for people and content.
+13. Users can create private conversations.
+14. Users can send and receive real messages.
+15. Messages update in real time.
+16. Users can create and manage groups.
+17. Notifications are stored and displayed.
+18. User settings are persisted.
+19. RLS prevents unauthorized access.
+20. Storage policies protect private media.
+21. The application works across supported screen sizes.
+22. Errors and loading states are handled properly.
+23. Database migrations and setup documentation are provided.
+24. Critical functionality has been tested.
+
+Do not claim that voice calls, video calls, or push notifications are fully functional unless their separate services have actually been implemented and configured.
+
+---
+
+# 20. FINAL COMMAND
+
+Now begin implementing the backend integration in the existing LoyalChat project.
+
+First inspect the complete source code and understand the current application architecture.
+
+Then implement the complete Firebase + Supabase integration without replacing the existing UI.
+
+Do not return only an implementation plan. Make the actual code changes, create migrations, implement services, connect the existing screens, and run the available tests.
+
+If external configuration is required, create the exact setup instructions and environment-variable template.
+
+If a feature cannot be completed because credentials, project access, billing, domain configuration, or an external provider is missing, identify that exact dependency. Do not fake its functionality.
+
+At the end, provide a clear implementation report showing:
+
+- Features implemented.
+- Database tables created.
+- RLS policies created.
+- Storage buckets configured.
+- Authentication integration status.
+- Screens connected to real data.
+- Tests actually passed.
+- Remaining external configuration.
+- Any known limitations.
+
+**The goal is to turn the existing LoyalChat prototype into a secure, functional social networking application while preserving its original design and user experience.**
