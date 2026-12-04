@@ -18,6 +18,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 data class HttpResponseData(
@@ -38,9 +39,9 @@ interface HttpTransport {
 
 class OkHttpTransport(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
         .build()
 ) : HttpTransport {
     override suspend fun execute(
@@ -65,7 +66,7 @@ class OkHttpTransport(
         }
 
         val builder = Request.Builder().url(url).method(method, reqBody)
-        headers.forEach { (k, v) -> builder.addHeader(k, v) }
+        headers.forEach { (k, v) -> builder.header(k, v) }
 
         client.newCall(builder.build()).execute().use { resp ->
             HttpResponseData(
@@ -85,12 +86,17 @@ class OkHttpTransport(
         override fun writeTo(sink: BufferedSink) {
             val total = bytes.size.coerceAtLeast(1)
             var offset = 0
-            val chunkSize = 8192
+            var lastReported = -1f
+            val chunkSize = 32_768
             while (offset < bytes.size) {
                 val count = minOf(chunkSize, bytes.size - offset)
                 sink.write(bytes, offset, count)
                 offset += count
-                onProgress((offset.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                val progress = (offset.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                if (progress - lastReported >= 0.02f || offset >= bytes.size) {
+                    lastReported = progress
+                    onProgress(progress)
+                }
             }
         }
     }
@@ -178,13 +184,15 @@ class SupabaseClient(
         table: String,
         payload: Map<String, Any?>,
         upsert: Boolean = false,
-        onConflict: String? = null
+        onConflict: String? = null,
+        returnRepresentation: Boolean = true
     ): List<Map<String, Any?>> {
         val params = if (onConflict != null) mapOf("on_conflict" to onConflict) else emptyMap()
+        val returnHeader = if (returnRepresentation) "return=representation" else "return=minimal"
         val prefer = if (upsert) {
-            "resolution=merge-duplicates,return=representation"
+            "resolution=merge-duplicates,$returnHeader"
         } else {
-            "return=representation"
+            returnHeader
         }
         val response = executeAuthenticated(
             method = "POST",
@@ -197,13 +205,15 @@ class SupabaseClient(
             bodyBytes = SupabaseJson.toJson(payload).toByteArray(Charsets.UTF_8),
             contentType = "application/json"
         )
+        if (response.body.isBlank()) return emptyList()
         return SupabaseJson.parseObjectList(response.body)
     }
 
     suspend fun patch(
         table: String,
         filterParams: Map<String, String>,
-        payload: Map<String, Any?>
+        payload: Map<String, Any?>,
+        returnRepresentation: Boolean = true
     ): List<Map<String, Any?>> {
         val response = executeAuthenticated(
             method = "PATCH",
@@ -211,12 +221,12 @@ class SupabaseClient(
             requireAuth = true,
             extraHeaders = mapOf(
                 "Content-Type" to "application/json",
-                "Prefer" to "return=representation"
+                "Prefer" to if (returnRepresentation) "return=representation" else "return=minimal"
             ),
             bodyBytes = SupabaseJson.toJson(payload).toByteArray(Charsets.UTF_8),
             contentType = "application/json"
         )
-        return SupabaseJson.parseObjectList(response.body)
+        return if (returnRepresentation) SupabaseJson.parseObjectList(response.body) else emptyList()
     }
 
     suspend fun delete(
@@ -357,6 +367,10 @@ class SupabaseClient(
             }
             return try {
                 transport.execute(method, url, headers, bodyBytes, contentType, onUploadProgress)
+            } catch (_: SocketTimeoutException) {
+                throw BackendException.NetworkUnavailableException(
+                    "Upload timed out. Check your internet connection or try a smaller file."
+                )
             } catch (_: IOException) {
                 throw BackendException.NetworkUnavailableException()
             }
@@ -375,7 +389,7 @@ class SupabaseClient(
     }
 
     private fun mapHttpError(code: Int, rawBody: String): BackendException {
-        val errObj = SupabaseJson.parseObject(rawBody)
+        val errObj = runCatching { SupabaseJson.parseObject(rawBody) }.getOrNull()
         val pgCode = errObj?.get("code") as? String
         val msg = (errObj?.get("message") as? String)
             ?: (errObj?.get("error") as? String)
@@ -385,7 +399,20 @@ class SupabaseClient(
             code == 401 -> BackendException.UnauthorizedException()
             code == 403 || pgCode == "42501" ->
                 BackendException.PermissionDeniedException(msg.ifBlank { "Permission denied by security policy." })
-            code == 404 -> BackendException.NotFoundException()
+            code == 404 && (
+                pgCode == "PGRST205" ||
+                    pgCode == "PGRST202" ||
+                    msg.contains("schema cache", ignoreCase = true) ||
+                    msg.contains("Could not find the table", ignoreCase = true) ||
+                    msg.contains("Could not find the function", ignoreCase = true)
+                ) ->
+                BackendException.NotConfiguredException(
+                    "Supabase database tables or functions are not installed yet (${pgCode ?: "404"}). Run the 3 SQL migration files in supabase/migrations/ inside your Supabase SQL Editor."
+                )
+            code == 404 ->
+                BackendException.NotFoundException(
+                    msg.ifBlank { "The requested item was not found or was deleted." }
+                )
             code == 409 || pgCode == "23505" -> {
                 val friendly = when {
                     msg.contains("username", ignoreCase = true) -> "That username is already taken."
@@ -394,6 +421,14 @@ class SupabaseClient(
                 }
                 BackendException.ConflictException(friendly)
             }
+            code == 413 ->
+                BackendException.ValidationException(
+                    msg.ifBlank { "Selected file is too large for storage limits." }
+                )
+            code == 415 ->
+                BackendException.ValidationException(
+                    msg.ifBlank { "Selected file format is not supported by storage." }
+                )
             pgCode == "23514" || pgCode == "22P02" || code == 400 || code == 422 ->
                 BackendException.ValidationException(msg.ifBlank { "Invalid request data." })
             else -> BackendException.ServerException(msg.ifBlank { "Server error ($code)." })

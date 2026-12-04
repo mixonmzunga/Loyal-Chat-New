@@ -9,6 +9,9 @@ import com.example.model.NewsCategoryTab
 import com.example.model.NewsPost
 import com.example.model.PostComment
 import com.example.model.UserProfile
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 
 class PostAndCommentService(
@@ -173,7 +176,9 @@ class PostAndCommentService(
             else -> "public"
         }
 
+        val clientPostId = java.util.UUID.randomUUID().toString()
         val payload = buildMap<String, Any?> {
+            put("id", clientPostId)
             put("user_id", author.id)
             put("content", cleanContent)
             put("media_type", mediaType)
@@ -184,25 +189,47 @@ class PostAndCommentService(
             if (pollJson != null) put("poll_options", pollJson)
         }
 
-        val created = supabase.insert("posts", payload).firstOrNull()
-            ?: throw BackendException.ServerException("Post could not be created.")
-        val postId = SupabaseRowMapper.asStr(created, "id").orEmpty()
+        // Use return=minimal to avoid PostgreSQL evaluating the STABLE can_view_post(id)
+        // SELECT RLS policy during INSERT ... RETURNING * before the new row is visible.
+        val returnedRow = supabase.insert(
+            table = "posts",
+            payload = payload,
+            returnRepresentation = false
+        ).firstOrNull()
 
-        val mediaRows = uploadedMedia.mapIndexed { idx, (url, type) ->
-            supabase.insert(
-                "post_media",
-                mapOf(
-                    "post_id" to postId,
-                    "media_url" to url,
-                    "media_type" to type,
-                    "display_order" to idx
-                )
-            ).firstOrNull() ?: mapOf("media_url" to url, "media_type" to type, "display_order" to idx)
+        val created: Map<String, Any?> = returnedRow
+            ?: runCatching {
+                supabase.select(
+                    "posts",
+                    mapOf("id" to "eq.$clientPostId", "limit" to "1")
+                ).firstOrNull()
+            }.getOrNull()
+            ?: (payload + ("created_at" to java.time.Instant.now().toString()))
+
+        val postId = SupabaseRowMapper.asStr(created, "id").orEmpty().ifBlank { clientPostId }
+
+        val mediaRows = coroutineScope {
+            uploadedMedia.mapIndexed { idx, (url, type) ->
+                async {
+                    runCatching {
+                        supabase.insert(
+                            table = "post_media",
+                            payload = mapOf(
+                                "post_id" to postId,
+                                "media_url" to url,
+                                "media_type" to type,
+                                "display_order" to idx
+                            ),
+                            returnRepresentation = false
+                        ).firstOrNull()
+                    }.getOrNull() ?: mapOf("media_url" to url, "media_type" to type, "display_order" to idx)
+                }
+            }.awaitAll()
         }
 
         return SupabaseRowMapper.toNewsPost(
             row = created,
-            author = author,
+            author = author.copy(isFollowing = true),
             mediaList = mediaRows,
             likesCount = 0,
             commentsCount = 0,
@@ -217,15 +244,84 @@ class PostAndCommentService(
         supabase.patch(
             table = "posts",
             filterParams = mapOf("id" to "eq.$postId", "user_id" to "eq.$authorId"),
-            payload = mapOf("content" to clean)
+            payload = mapOf("content" to clean),
+            returnRepresentation = false
         )
+    }
+
+    suspend fun editPostFull(
+        postId: String,
+        authorId: String,
+        newContent: String,
+        mediaItems: List<Pair<String, String>>, // url to ("image" | "video")
+        mediaChanged: Boolean,
+        audience: String,
+        locationTag: String?,
+        feelingTag: String?,
+        preservePoll: Boolean = false
+    ) {
+        val cleanContent = newContent.trim()
+        if (cleanContent.isEmpty() && mediaItems.isEmpty() && !preservePoll) {
+            throw BackendException.ValidationException("Write something or attach at least one photo or video.")
+        }
+        val normAudience = when (audience.lowercase()) {
+            "friends", "followers" -> "followers"
+            "only me", "private" -> "private"
+            else -> "public"
+        }
+        val payload = buildMap<String, Any?> {
+            put("content", cleanContent)
+            put("audience", normAudience)
+            put("location", locationTag?.trim()?.takeIf { it.isNotEmpty() })
+            put("feeling_tag", feelingTag?.trim()?.takeIf { it.isNotEmpty() })
+            if (mediaChanged && !preservePoll) {
+                val first = mediaItems.firstOrNull()
+                put("media_type", first?.second ?: "none")
+                put("media_url", first?.first)
+            }
+        }
+        supabase.patch(
+            table = "posts",
+            filterParams = mapOf("id" to "eq.$postId", "user_id" to "eq.$authorId"),
+            payload = payload,
+            returnRepresentation = false
+        )
+        if (mediaChanged && !preservePoll) {
+            runCatching {
+                supabase.delete(
+                    table = "post_media",
+                    filterParams = mapOf("post_id" to "eq.$postId")
+                )
+            }
+            if (mediaItems.isNotEmpty()) {
+                coroutineScope {
+                    mediaItems.mapIndexed { idx, (url, type) ->
+                        async {
+                            runCatching {
+                                supabase.insert(
+                                    table = "post_media",
+                                    payload = mapOf(
+                                        "post_id" to postId,
+                                        "media_url" to url,
+                                        "media_type" to type,
+                                        "display_order" to idx
+                                    ),
+                                    returnRepresentation = false
+                                )
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+        }
     }
 
     suspend fun softDeletePost(postId: String, authorId: String) {
         supabase.patch(
             table = "posts",
             filterParams = mapOf("id" to "eq.$postId", "user_id" to "eq.$authorId"),
-            payload = mapOf("deleted_at" to SupabaseRowMapper.nowIsoUtc())
+            payload = mapOf("deleted_at" to SupabaseRowMapper.nowIsoUtc()),
+            returnRepresentation = false
         )
     }
 

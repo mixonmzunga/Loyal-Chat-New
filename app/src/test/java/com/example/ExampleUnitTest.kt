@@ -1,7 +1,8 @@
 package com.example
 
-import com.example.state.LoyalChatViewModel
+import com.example.state.LoyalChatUiState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -12,21 +13,15 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun viewModel_seedsRealisticSampleData_andHandlesLocalUiInteractions() {
-        val vm = LoyalChatViewModel()
-        val initial = vm.uiState.value
-        assertTrue(initial.users.size >= 15)
-        assertTrue(initial.conversations.size >= 10)
-        assertTrue(initial.newsPosts.size >= 15)
-        assertTrue(initial.notifications.size >= 10)
-        assertTrue(initial.callHistory.size >= 10)
-
-        vm.sendMessage("conv_alex", "See you at the coffee shop!")
-        val alexMessages = vm.uiState.value.messagesByConversation["conv_alex"].orEmpty()
-        assertEquals("See you at the coffee shop!", alexMessages.last().text)
-
-        val beforeLikes = initial.newsPosts.first().likesCount
-        vm.togglePostLike(initial.newsPosts.first().id)
-        assertEquals(beforeLikes + 1, vm.uiState.value.newsPosts.first().likesCount)
+    fun uiState_initializesCleanlyWithoutHardcodedMockSession() {
+        val initial = LoyalChatUiState()
+        assertFalse(initial.isAuthenticated)
+        assertTrue(initial.isAuthChecking)
+        assertEquals("+265", initial.selectedCountry.dialCode)
+        assertTrue(initial.users.isEmpty())
+        assertTrue(initial.conversations.isEmpty())
+        assertTrue(initial.newsPosts.isEmpty())
+        assertEquals(0, initial.totalUnreadChatsCount)
+        assertEquals(0, initial.unreadNotificationsCount)
     }
 }

@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,21 +59,29 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.CallType
+import com.example.model.NewsPost
 import com.example.state.LoyalChatUiState
 import com.example.ui.components.AppHeader
 import com.example.ui.components.CategoryTabs
 import com.example.ui.components.ContactCard
+import com.example.ui.components.DeletePostConfirmDialog
+import com.example.ui.components.EditPostDialog
 import com.example.ui.components.EmptyState
 import com.example.ui.components.GradientButton
+import com.example.ui.components.LoyalErrorBanner
 import com.example.ui.components.NewsPostCard
+import com.example.ui.components.PostEditRequest
 import com.example.ui.components.ProfileAvatar
+import com.example.ui.components.QuickCommentDialog
 import com.example.ui.components.SettingsItem
 import com.example.ui.components.UserProfileHeader
 import com.example.ui.theme.BorderBlue
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.LoyalChatAppBackground
+import com.example.ui.theme.MissedCallRed
 import com.example.ui.theme.PrimaryBlue
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryText
@@ -92,9 +105,18 @@ fun ProfileScreen(
     onTogglePostLike: (String) -> Unit,
     onTogglePostSave: (String) -> Unit,
     onSharePost: (String) -> Unit,
-    onPollVote: (String, String) -> Unit
+    onPollVote: (String, String) -> Unit,
+    onEditPost: (String, String) -> Unit = { _, _ -> },
+    onEditPostFull: (PostEditRequest, () -> Unit) -> Unit = { req, done -> onEditPost(req.postId, req.content); done() },
+    onDeletePost: (String) -> Unit = {},
+    onOpenComments: (String) -> Unit = onOpenPostDetails,
+    onQuickComment: (String, String) -> Unit = { _, _ -> },
+    onDismissError: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf(ProfileMediaTab.POSTS) }
+    var editingPost by remember { mutableStateOf<NewsPost?>(null) }
+    var deletingPost by remember { mutableStateOf<NewsPost?>(null) }
+    var commentingPost by remember { mutableStateOf<NewsPost?>(null) }
     val myPosts = remember(state.newsPosts, state.currentUser.id) {
         state.newsPosts.filter { it.authorId == state.currentUser.id }
     }
@@ -195,59 +217,121 @@ fun ProfileScreen(
                             NewsPostCard(
                                 post = post,
                                 author = state.currentUser,
+                                isOwnPost = true,
                                 onPostClick = { onOpenPostDetails(post.id) },
                                 onAuthorClick = {},
                                 onLikeClick = { onTogglePostLike(post.id) },
-                                onCommentClick = { onOpenPostDetails(post.id) },
+                                onCommentClick = { commentingPost = post },
+                                onViewCommentsClick = { onOpenComments(post.id) },
                                 onShareClick = { onSharePost(post.id) },
                                 onSaveClick = { onTogglePostSave(post.id) },
-                                onPollVote = { optId -> onPollVote(post.id, optId) }
+                                onPollVote = { optId -> onPollVote(post.id, optId) },
+                                onEditClick = { editingPost = post },
+                                onDeleteClick = { deletingPost = post }
                             )
                         }
                     }
                 }
                 ProfileMediaTab.PHOTOS -> {
-                    items(photos.chunked(2)) { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            pair.forEach { item ->
-                                MediaTile(
-                                    imageRes = item.imageRes,
-                                    title = item.title,
-                                    isVideo = false,
-                                    duration = null,
-                                    onClick = onOpenMediaGallery,
-                                    modifier = Modifier.weight(1f)
-                                )
+                    if (photos.isEmpty()) {
+                        item {
+                            EmptyState(
+                                icon = Icons.Filled.PhotoLibrary,
+                                title = "No photos yet",
+                                subtitle = "Photos shared in your posts and chats will appear here."
+                            )
+                        }
+                    } else {
+                        items(photos.chunked(2)) { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                pair.forEach { item ->
+                                    MediaTile(
+                                        imageRes = item.imageRes,
+                                        mediaUrl = item.mediaUrl,
+                                        title = item.title,
+                                        isVideo = false,
+                                        duration = null,
+                                        onClick = onOpenMediaGallery,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
                 }
                 ProfileMediaTab.VIDEOS -> {
-                    items(videos.chunked(2)) { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            pair.forEach { item ->
-                                MediaTile(
-                                    imageRes = item.imageRes,
-                                    title = item.title,
-                                    isVideo = true,
-                                    duration = item.duration,
-                                    onClick = onOpenMediaGallery,
-                                    modifier = Modifier.weight(1f)
-                                )
+                    if (videos.isEmpty()) {
+                        item {
+                            EmptyState(
+                                icon = Icons.Filled.Videocam,
+                                title = "No videos yet",
+                                subtitle = "Videos shared in your posts and chats will appear here."
+                            )
+                        }
+                    } else {
+                        items(videos.chunked(2)) { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                pair.forEach { item ->
+                                    MediaTile(
+                                        imageRes = item.imageRes,
+                                        mediaUrl = item.mediaUrl,
+                                        title = item.title,
+                                        isVideo = true,
+                                        duration = item.duration,
+                                        onClick = onOpenMediaGallery,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
                 }
             }
         }
+    }
+
+    editingPost?.let { target ->
+        EditPostDialog(
+            post = target,
+            currentUser = state.currentUser,
+            isBusy = state.isUploadingMedia || state.isPublishingPost,
+            isUploadingMedia = state.isUploadingMedia,
+            uploadProgress = state.uploadProgress,
+            errorMessage = state.screenError,
+            onDismissError = onDismissError,
+            onDismiss = { editingPost = null },
+            onSave = { req ->
+                onEditPostFull(req) { editingPost = null }
+            }
+        )
+    }
+
+    deletingPost?.let { target ->
+        DeletePostConfirmDialog(
+            onConfirm = {
+                onDeletePost(target.id)
+                deletingPost = null
+            },
+            onDismiss = { deletingPost = null }
+        )
+    }
+
+    commentingPost?.let { target ->
+        QuickCommentDialog(
+            post = target,
+            currentUser = state.currentUser,
+            onDismiss = { commentingPost = null },
+            onSendComment = { text -> onQuickComment(target.id, text) },
+            onOpenAllComments = { onOpenComments(target.id) }
+        )
     }
 }
 
@@ -258,7 +342,8 @@ fun MediaTile(
     isVideo: Boolean,
     duration: String?,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    mediaUrl: String? = null
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -273,12 +358,21 @@ fun MediaTile(
                 .fillMaxWidth()
                 .aspectRatio(1.1f)
         ) {
-            Image(
-                painter = painterResource(id = imageRes),
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (!mediaUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = mediaUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Image(
+                    painter = painterResource(id = imageRes),
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             if (isVideo) {
                 Box(
                     modifier = Modifier
@@ -321,27 +415,41 @@ fun MediaTile(
 fun EditProfileScreen(
     state: LoyalChatUiState,
     onBackClick: () -> Unit,
+    onCheckUsername: (String) -> Unit = {},
+    onDismissError: () -> Unit = {},
     onSaveChanges: (
         fullName: String,
         username: String,
         bio: String,
         location: String,
-        coverRes: Int,
-        avatarPhotoRes: Int?
+        avatarUri: Uri?,
+        coverUri: Uri?
     ) -> Unit
 ) {
-    var fullName by remember { mutableStateOf(state.currentUser.fullName) }
-    var username by remember { mutableStateOf(state.currentUser.username) }
-    var bio by remember { mutableStateOf(state.currentUser.bio) }
-    var location by remember { mutableStateOf(state.currentUser.location) }
-    var coverRes by remember { mutableIntStateOf(state.coverImageRes) }
-    var avatarRes by remember { mutableStateOf(state.currentUser.photoRes) }
+    var fullName by remember(state.currentUser.id) { mutableStateOf(state.currentUser.fullName) }
+    var username by remember(state.currentUser.id) { mutableStateOf(state.currentUser.username) }
+    var bio by remember(state.currentUser.id) { mutableStateOf(state.currentUser.bio) }
+    var location by remember(state.currentUser.id) { mutableStateOf(state.currentUser.location) }
+    var avatarUri by remember { mutableStateOf<Uri?>(null) }
+    var coverUri by remember { mutableStateOf<Uri?>(null) }
 
-    val coverChoices = listOf(
-        "Lake" to R.drawable.img_news_landscape,
-        "Sunrise" to R.drawable.img_news_sunrise,
-        "Studio" to R.drawable.img_news_workspace
-    )
+    val avatarPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onDismissError()
+            avatarUri = uri
+        }
+    }
+
+    val coverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onDismissError()
+            coverUri = uri
+        }
+    }
 
     LoyalChatAppBackground(isDarkTheme = state.appearancePrefs.darkMode) {
         Column(
@@ -372,17 +480,20 @@ fun EditProfileScreen(
                             ProfileAvatar(
                                 name = fullName,
                                 size = 86.dp,
-                                photoRes = avatarRes,
+                                photoRes = state.currentUser.photoRes,
+                                avatarUrl = avatarUri?.toString() ?: state.currentUser.avatarUrl,
                                 isOnline = true
                             )
                             Surface(
                                 shape = CircleShape,
                                 color = PrimaryBlue,
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
                                     .clickable {
-                                        avatarRes = if (avatarRes == null) R.drawable.img_social_portrait else null
+                                        avatarPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -397,7 +508,7 @@ fun EditProfileScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Tap camera icon to toggle sample avatar style",
+                            text = if (avatarUri != null) "New avatar selected" else "Tap camera icon to choose a profile photo",
                             style = MaterialTheme.typography.bodySmall,
                             color = SecondaryText
                         )
@@ -405,36 +516,53 @@ fun EditProfileScreen(
                 }
 
                 Text("Cover Image", style = MaterialTheme.typography.titleSmall)
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, BorderBlue),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .height(124.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            coverPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
                 ) {
-                    coverChoices.forEach { (label, resId) ->
-                        val selected = coverRes == resId
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        val previewCover = coverUri?.toString() ?: state.currentUser.coverImageUrl
+                        if (!previewCover.isNullOrBlank()) {
+                            AsyncImage(
+                                model = previewCover,
+                                contentDescription = "Cover image preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(id = state.coverImageRes),
+                                contentDescription = "Cover image preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(if (selected) 2.5.dp else 1.dp, if (selected) PrimaryBlue else BorderBlue),
+                            shape = RoundedCornerShape(12.dp),
+                            color = DeepNavy.copy(alpha = 0.72f),
                             modifier = Modifier
-                                .width(124.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { coverRes = resId }
+                                .align(Alignment.BottomEnd)
+                                .padding(10.dp)
                         ) {
-                            Column {
-                                Image(
-                                    painter = painterResource(id = resId),
-                                    contentDescription = label,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(68.dp)
-                                )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = PureWhite, modifier = Modifier.size(14.dp))
                                 Text(
-                                    text = label,
+                                    text = if (coverUri != null) "Cover Selected" else "Change Cover",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) PrimaryBlue else SecondaryText,
-                                    modifier = Modifier.padding(8.dp)
+                                    color = PureWhite
                                 )
                             }
                         }
@@ -452,8 +580,18 @@ fun EditProfileScreen(
                 )
                 OutlinedTextField(
                     value = username,
-                    onValueChange = { username = it },
+                    onValueChange = {
+                        username = it
+                        onCheckUsername(it)
+                    },
                     label = { Text("Username") },
+                    supportingText = {
+                        when (state.isUsernameAvailable) {
+                            true -> Text("Username available", color = PrimaryBlue)
+                            false -> Text("Username already taken", color = MissedCallRed)
+                            null -> {}
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = PrimaryBlue, unfocusedBorderColor = BorderBlue),
@@ -487,11 +625,28 @@ fun EditProfileScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            Box(modifier = Modifier.padding(16.dp)) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!state.screenError.isNullOrBlank()) {
+                    LoyalErrorBanner(
+                        message = state.screenError,
+                        onDismiss = onDismissError
+                    )
+                }
                 GradientButton(
-                    text = "Save Changes",
+                    text = when {
+                        state.isUploadingMedia -> "Uploading photo..."
+                        state.isProfileSaving -> "Saving..."
+                        else -> "Save Changes"
+                    },
                     leadingIcon = Icons.Filled.Check,
-                    onClick = { onSaveChanges(fullName, username, bio, location, coverRes, avatarRes) },
+                    enabled = !state.isProfileSaving &&
+                        fullName.trim().length >= 2 &&
+                        username.trim().removePrefix("@").length >= 3,
+                    onClick = { onSaveChanges(fullName, username, bio, location, avatarUri, coverUri) },
+                    testTag = "edit_profile_save_button",
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -513,7 +668,7 @@ fun UserProfilePreviewScreen(
     onSharePost: (String) -> Unit,
     onPollVote: (String, String) -> Unit
 ) {
-    val user = state.users.find { it.id == userId } ?: return
+    val user = state.users.find { it.id == userId }
     val userPosts = state.newsPosts.filter { it.authorId == userId }
 
     LoyalChatAppBackground(isDarkTheme = state.appearancePrefs.darkMode) {
@@ -522,6 +677,15 @@ fun UserProfilePreviewScreen(
                 .fillMaxSize()
                 .safeDrawingPadding()
         ) {
+            if (user == null) {
+                AppHeader(title = "Profile", onBackClick = onBackClick)
+                EmptyState(
+                    icon = Icons.Filled.PhotoLibrary,
+                    title = "Profile unavailable",
+                    subtitle = "This profile could not be loaded."
+                )
+                return@Column
+            }
             AppHeader(title = user.fullName, subtitle = user.username, onBackClick = onBackClick)
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -623,18 +787,26 @@ fun FollowersFollowingScreen(
                     onSelect = { selectedTab = it }
                 )
             }
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(listUsers, key = { "ff_${selectedTab}_${it.id}" }) { user ->
-                    ContactCard(
-                        user = user,
-                        onProfileClick = { onOpenUserProfile(user.id) },
-                        onActionClick = { onToggleFollow(user.id) },
-                        actionLabel = if (user.isFollowing) "Following" else "Follow"
-                    )
+            if (listUsers.isEmpty()) {
+                EmptyState(
+                    icon = Icons.Filled.PhotoLibrary,
+                    title = if (selectedTab == 0) "No followers yet" else "Not following anyone yet",
+                    subtitle = "Connect with people on LoyalChat to grow your network."
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(listUsers, key = { "ff_${selectedTab}_${it.id}" }) { user ->
+                        ContactCard(
+                            user = user,
+                            onProfileClick = { onOpenUserProfile(user.id) },
+                            onActionClick = { onToggleFollow(user.id) },
+                            actionLabel = if (user.isFollowing) "Following" else "Follow"
+                        )
+                    }
                 }
             }
         }
@@ -679,6 +851,7 @@ fun SavedPostsScreen(
                 ) {
                     items(saved, key = { "saved_${it.id}" }) { post ->
                         val author = state.users.find { it.id == post.authorId }
+                            ?: if (post.authorId == state.currentUser.id) state.currentUser else null
                         NewsPostCard(
                             post = post,
                             author = author,
@@ -714,43 +887,52 @@ fun MediaGalleryScreen(
                 subtitle = "${state.sharedMedia.size} photos & videos",
                 onBackClick = onBackClick
             )
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(state.sharedMedia.chunked(2)) { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        pair.forEach { item ->
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column {
-                                    MediaTile(
-                                        imageRes = item.imageRes,
-                                        title = item.title,
-                                        isVideo = item.isVideo,
-                                        duration = item.duration,
-                                        onClick = {}
-                                    )
-                                    Column(modifier = Modifier.padding(10.dp)) {
-                                        Text(item.title, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            text = "${item.senderName} • ${item.dateLabel}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = SecondaryText
+            if (state.sharedMedia.isEmpty()) {
+                EmptyState(
+                    icon = Icons.Filled.PhotoLibrary,
+                    title = "No shared media yet",
+                    subtitle = "Photos and videos shared in your posts and chats appear here."
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(state.sharedMedia.chunked(2)) { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            pair.forEach { item ->
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column {
+                                        MediaTile(
+                                            imageRes = item.imageRes,
+                                            mediaUrl = item.mediaUrl,
+                                            title = item.title,
+                                            isVideo = item.isVideo,
+                                            duration = item.duration,
+                                            onClick = {}
                                         )
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text(item.title, style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                text = "${item.senderName} • ${item.dateLabel}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SecondaryText
+                                            )
+                                        }
                                     }
                                 }
                             }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }

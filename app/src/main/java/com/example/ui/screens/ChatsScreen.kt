@@ -1,6 +1,6 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,15 +42,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.CallType
 import com.example.model.ChatFilterTab
+import com.example.model.ChatMessage
 import com.example.state.LoyalChatUiState
 import com.example.ui.components.CategoryTabs
 import com.example.ui.components.ChatListItem
 import com.example.ui.components.EmptyState
+import com.example.ui.components.LoadingPlaceholder
 import com.example.ui.components.LoyalSearchBar
+import com.example.ui.components.LoyalSticker
 import com.example.ui.theme.LoyalChatPrimaryGradient
 import com.example.ui.theme.PrimaryBlue
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.SoftBlueTint
+import java.io.File
 
 @Composable
 fun ChatsScreen(
@@ -64,9 +66,22 @@ fun ChatsScreen(
     onNewChatClick: () -> Unit,
     onCreateGroupClick: () -> Unit,
     onOpenCallHistoryClick: () -> Unit,
-    onSendMessage: (String, String, Int?, Boolean) -> Unit,
+    onSendMessage: (String, String, Int?, Boolean, Uri?, ChatMessage?) -> Unit,
+    onSendMediaBatch: (String, List<Pair<File, String>>, String, ChatMessage?) -> Unit = { _, _, _, _ -> },
+    onSendVideoBatch: (String, List<Uri>, String, ChatMessage?) -> Unit = { _, _, _, _ -> },
+    onSendVoiceNote: (String, File, String, ChatMessage?) -> Unit = { _, _, _, _ -> },
+    onSendSticker: (String, LoyalSticker, ChatMessage?) -> Unit = { _, _, _ -> },
+    onForwardMessage: (String, ChatMessage) -> Unit = { _, _ -> },
+    onShareImage: (ChatMessage) -> Unit = {},
+    onSaveImage: (ChatMessage) -> Unit = {},
+    onOpenAttachment: (ChatMessage) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
+    onEditMessage: (String, String, String) -> Unit = { _, _, _ -> },
+    onDeleteMessage: (String, String) -> Unit = { _, _ -> },
+    onRetryMessage: (String, ChatMessage) -> Unit = { _, _ -> },
+    onLoadMoreMessages: (String) -> Unit = {},
     onToggleReaction: (String, String, String) -> Unit,
-    onStartCall: (String, String, CallType) -> Unit,
+    onStartCall: (String, String, CallType, List<String>) -> Unit,
     onOpenContactDetails: (String) -> Unit,
     onOpenGroupInfo: (String) -> Unit,
     onOpenSharedMedia: (String) -> Unit,
@@ -136,19 +151,48 @@ fun ChatsScreen(
                         state = state,
                         showBackButton = false,
                         onBackClick = {},
-                        onSendMessage = { text, imgRes, voice ->
-                            onSendMessage(activeConv.id, text, imgRes, voice)
+                        onSendMessage = { text, imgRes, voice, uri, replyTo ->
+                            onSendMessage(activeConv.id, text, imgRes, voice, uri, replyTo)
+                        },
+                        onSendMediaBatch = { items, caption, replyTo ->
+                            onSendMediaBatch(activeConv.id, items, caption, replyTo)
+                        },
+                        onSendVideoBatch = { uris, caption, replyTo ->
+                            onSendVideoBatch(activeConv.id, uris, caption, replyTo)
+                        },
+                        onSendVoiceNote = { file, dur, replyTo ->
+                            onSendVoiceNote(activeConv.id, file, dur, replyTo)
+                        },
+                        onSendSticker = { sticker, replyTo ->
+                            onSendSticker(activeConv.id, sticker, replyTo)
+                        },
+                        onForwardMessage = onForwardMessage,
+                        onShareImage = onShareImage,
+                        onSaveImage = onSaveImage,
+                        onOpenAttachment = onOpenAttachment,
+                        onShowMessage = onShowMessage,
+                        onEditMessage = { msgId, newText ->
+                            onEditMessage(activeConv.id, msgId, newText)
+                        },
+                        onDeleteMessage = { msgId ->
+                            onDeleteMessage(activeConv.id, msgId)
+                        },
+                        onRetryMessage = { msg ->
+                            onRetryMessage(activeConv.id, msg)
+                        },
+                        onLoadMoreMessages = {
+                            onLoadMoreMessages(activeConv.id)
                         },
                         onToggleReaction = { msgId, emoji ->
                             onToggleReaction(activeConv.id, msgId, emoji)
                         },
                         onVoiceCallClick = {
                             val targetId = activeConv.primaryUserId ?: activeConv.id
-                            onStartCall(targetId, activeConv.title, CallType.VOICE)
+                            onStartCall(targetId, activeConv.title, CallType.VOICE, activeConv.participantIds)
                         },
                         onVideoCallClick = {
                             val targetId = activeConv.primaryUserId ?: activeConv.id
-                            onStartCall(targetId, activeConv.title, CallType.VIDEO)
+                            onStartCall(targetId, activeConv.title, CallType.VIDEO, activeConv.participantIds)
                         },
                         onHeaderDetailsClick = {
                             if (activeConv.isGroup) {
@@ -160,6 +204,16 @@ fun ChatsScreen(
                         onOpenSharedMedia = { onOpenSharedMedia(activeConv.id) },
                         onToggleFavorite = { onToggleFavorite(activeConv.id) },
                         onToggleMute = { onToggleMute(activeConv.id) }
+                    )
+                }
+            } else {
+                Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    EmptyState(
+                        icon = Icons.Filled.ChatBubbleOutline,
+                        title = "Select or start a chat",
+                        subtitle = "Your conversations will appear here.",
+                        actionLabel = "Start New Chat",
+                        onActionClick = onNewChatClick
                     )
                 }
             }
@@ -279,7 +333,9 @@ private fun ChatsListBody(
             )
         }
 
-        if (conversations.isEmpty()) {
+        if (state.isLoadingInitial && state.conversations.isEmpty()) {
+            LoadingPlaceholder()
+        } else if (conversations.isEmpty()) {
             EmptyState(
                 icon = Icons.Filled.ChatBubbleOutline,
                 title = "No conversations match",
@@ -294,12 +350,13 @@ private fun ChatsListBody(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(conversations, key = { it.id }) { conv ->
-                    val photo = conv.primaryUserId?.let { id ->
-                        state.users.find { it.id == id }?.photoRes
+                    val contact = conv.primaryUserId?.let { id ->
+                        state.users.find { it.id == id }
                     }
                     ChatListItem(
                         conversation = conv,
-                        photoRes = photo,
+                        photoRes = contact?.photoRes,
+                        avatarUrl = contact?.avatarUrl ?: conv.avatarUrl,
                         isSelected = conv.id == selectedConversationId,
                         onClick = { onConversationClick(conv.id) }
                     )

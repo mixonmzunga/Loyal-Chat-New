@@ -30,8 +30,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
@@ -52,7 +54,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -81,11 +84,15 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.backend.firebase.OtpStatus
+import com.example.backend.firebase.PhoneVerificationState
 import com.example.data.MockDataRepository
 import com.example.model.CountryCode
 import com.example.ui.components.GradientButton
 import com.example.ui.components.LoyalChatLogo
 import com.example.ui.components.LoyalChatWordmark
+import com.example.ui.components.LoyalErrorBanner
+import com.example.ui.components.LoyalSetupNoticeBanner
 import com.example.ui.components.ProfileAvatar
 import com.example.ui.theme.BorderBlue
 import com.example.ui.theme.BrightBlue
@@ -796,10 +803,15 @@ fun SignUpScreen(
     onPhoneChange: (String) -> Unit,
     onCountrySelect: (CountryCode) -> Unit,
     onContinueClick: () -> Unit,
-    onSignInLinkClick: () -> Unit
+    onSignInLinkClick: () -> Unit,
+    isBackendConfigured: Boolean = true,
+    verificationState: PhoneVerificationState = PhoneVerificationState(),
+    e164Preview: String = "",
+    onClearError: () -> Unit = {}
 ) {
     var countryDropdownExpanded by remember { mutableStateOf(false) }
     var showLegalDialogTitle by remember { mutableStateOf<String?>(null) }
+    val isSending = verificationState.status == OtpStatus.SENDING_CODE
 
     LoyalChatWaveBackground {
         Box(
@@ -846,11 +858,29 @@ fun SignUpScreen(
                             textAlign = TextAlign.Center
                         )
 
+                        if (!isBackendConfigured) {
+                            Spacer(Modifier.height(12.dp))
+                            LoyalSetupNoticeBanner(
+                                message = "Supabase URL / publishable key is not configured yet in BuildConfig secrets."
+                            )
+                        }
+
+                        if (!verificationState.errorMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(12.dp))
+                            LoyalErrorBanner(
+                                message = verificationState.errorMessage,
+                                onDismiss = onClearError
+                            )
+                        }
+
                         Spacer(Modifier.height(20.dp))
 
                         OutlinedTextField(
                             value = fullName,
-                            onValueChange = onFullNameChange,
+                            onValueChange = {
+                                if (verificationState.errorMessage != null) onClearError()
+                                onFullNameChange(it)
+                            },
                             label = { Text("Full Name") },
                             leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null, tint = PrimaryBlue) },
                             singleLine = true,
@@ -949,7 +979,10 @@ fun SignUpScreen(
                             }
                             OutlinedTextField(
                                 value = phoneNumber,
-                                onValueChange = onPhoneChange,
+                                onValueChange = {
+                                    if (verificationState.errorMessage != null) onClearError()
+                                    onPhoneChange(it)
+                                },
                                 label = { Text("Phone Number") },
                                 leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null, tint = PrimaryBlue) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
@@ -965,10 +998,21 @@ fun SignUpScreen(
                             )
                         }
 
+                        if (phoneNumber.isNotBlank() && e164Preview.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "SMS verification will be sent to $e164Preview",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PrimaryBlue,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
                         Spacer(Modifier.height(20.dp))
 
                         GradientButton(
-                            text = "Continue",
+                            text = if (isSending) "Sending Code..." else "Continue",
+                            enabled = !isSending,
                             onClick = onContinueClick,
                             testTag = "signup_continue_button",
                             modifier = Modifier.fillMaxWidth()
@@ -1040,7 +1084,7 @@ fun SignUpScreen(
             title = { Text(showLegalDialogTitle ?: "") },
             text = {
                 Text(
-                    "LoyalChat is committed to respectful community conversations and transparent data stewardship. This screen is part of the frontend UI prototype.",
+                    "LoyalChat is committed to respectful community conversations and transparent data stewardship. Phone verification is powered by Firebase Authentication and your profile, chats, and posts are protected by Supabase Row Level Security.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -1057,18 +1101,21 @@ fun SignUpScreen(
 fun PhoneVerificationScreen(
     dialCode: String,
     phoneNumber: String,
-    onVerifyClick: () -> Unit,
-    onChangePhoneClick: () -> Unit
+    verificationState: PhoneVerificationState,
+    onVerifyClick: (String) -> Unit,
+    onResendClick: () -> Unit,
+    onChangePhoneClick: () -> Unit,
+    onClearError: () -> Unit,
+    isSyncingWorkspace: Boolean = false
 ) {
-    val otpDigits = remember { mutableStateListOf("4", "8", "2", "9", "1", "6") }
-    var countdownSeconds by remember { mutableIntStateOf(45) }
-
-    LaunchedEffect(countdownSeconds) {
-        if (countdownSeconds > 0) {
-            delay(1000L)
-            countdownSeconds -= 1
-        }
-    }
+    val otpDigits = remember { mutableStateListOf("", "", "", "", "", "") }
+    val focusRequesters = remember { List(6) { FocusRequester() } }
+    val code = otpDigits.joinToString("")
+    val isVerifying = verificationState.status == OtpStatus.VERIFYING
+    val isSyncingAfterVerify = verificationState.status == OtpStatus.VERIFIED && isSyncingWorkspace
+    val isBusy = isVerifying || isSyncingAfterVerify
+    val isSending = verificationState.status == OtpStatus.SENDING_CODE
+    val countdown = verificationState.resendCountdownSeconds
 
     LoyalChatWaveBackground {
         Box(
@@ -1116,22 +1163,33 @@ fun PhoneVerificationScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Enter the 6-digit sample code for",
+                            text = "Enter the 6-digit SMS code sent to",
                             style = MaterialTheme.typography.bodyMedium,
                             color = SecondaryText
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "$dialCode ${phoneNumber.ifBlank { "999 123 456" }}",
+                            text = verificationState.phoneE164.ifBlank { "$dialCode $phoneNumber" },
                             style = MaterialTheme.typography.titleMedium,
                             color = PrimaryBlue
                         )
 
+                        if (!verificationState.errorMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(12.dp))
+                            LoyalErrorBanner(
+                                message = verificationState.errorMessage,
+                                onDismiss = onClearError
+                            )
+                        }
+
                         Spacer(Modifier.height(22.dp))
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 320.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             otpDigits.forEachIndexed { idx, digit ->
                                 Surface(
@@ -1141,13 +1199,32 @@ fun PhoneVerificationScreen(
                                         width = 1.5.dp,
                                         color = if (digit.isNotEmpty()) PrimaryBlue else BorderBlue
                                     ),
-                                    modifier = Modifier.size(width = 46.dp, height = 56.dp)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(54.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         BasicTextField(
                                             value = digit,
                                             onValueChange = { input ->
-                                                otpDigits[idx] = input.filter { it.isDigit() }.take(1)
+                                                if (verificationState.errorMessage != null) onClearError()
+                                                val digitsOnly = input.filter { it.isDigit() }
+                                                if (digitsOnly.length > 1) {
+                                                    digitsOnly.take(6).forEachIndexed { offset, ch ->
+                                                        if (idx + offset < 6) {
+                                                            otpDigits[idx + offset] = ch.toString()
+                                                        }
+                                                    }
+                                                    val nextFocus = (idx + digitsOnly.length).coerceAtMost(5)
+                                                    runCatching { focusRequesters[nextFocus].requestFocus() }
+                                                } else {
+                                                    otpDigits[idx] = digitsOnly
+                                                    if (digitsOnly.isNotEmpty() && idx < 5) {
+                                                        runCatching { focusRequesters[idx + 1].requestFocus() }
+                                                    } else if (digitsOnly.isEmpty() && idx > 0) {
+                                                        runCatching { focusRequesters[idx - 1].requestFocus() }
+                                                    }
+                                                }
                                             },
                                             singleLine = true,
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1156,7 +1233,10 @@ fun PhoneVerificationScreen(
                                                 textAlign = TextAlign.Center
                                             ),
                                             cursorBrush = SolidColor(PrimaryBlue),
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(focusRequesters[idx])
+                                                .testTag("otp_digit_$idx")
                                         )
                                     }
                                 }
@@ -1165,29 +1245,38 @@ fun PhoneVerificationScreen(
 
                         Spacer(Modifier.height(18.dp))
 
-                        val formattedTime = "00:" + countdownSeconds.toString().padStart(2, '0')
+                        val formattedTime = "00:" + countdown.toString().padStart(2, '0')
                         Text(
-                            text = if (countdownSeconds > 0) "Resend Code ($formattedTime)" else "Resend Sample Code",
+                            text = when {
+                                isSending -> "Sending new code..."
+                                countdown > 0 -> "Resend Code ($formattedTime)"
+                                else -> "Resend Code"
+                            },
                             style = MaterialTheme.typography.labelLarge,
-                            color = PrimaryBlue,
+                            color = if (countdown > 0 || isSending) SecondaryText else PrimaryBlue,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { countdownSeconds = 45 }
+                                .clickable(enabled = countdown == 0 && !isSending) { onResendClick() }
                                 .padding(8.dp)
                         )
 
                         Spacer(Modifier.height(18.dp))
 
                         GradientButton(
-                            text = "Verify",
-                            onClick = onVerifyClick,
+                            text = when {
+                                isSyncingAfterVerify -> "Signing In..."
+                                isVerifying -> "Verifying..."
+                                else -> "Verify"
+                            },
+                            enabled = code.length == 6 && !isBusy,
+                            onClick = { onVerifyClick(code) },
                             testTag = "verify_otp_button",
                             modifier = Modifier.fillMaxWidth()
                         )
 
                         Spacer(Modifier.height(12.dp))
 
-                        TextButton(onClick = onChangePhoneClick) {
+                        TextButton(onClick = onChangePhoneClick, enabled = !isBusy) {
                             Text(
                                 text = "Change Phone Number",
                                 style = MaterialTheme.typography.labelLarge,
@@ -1208,10 +1297,15 @@ fun SignInScreen(
     onCountrySelect: (CountryCode) -> Unit,
     onPhoneChange: (String) -> Unit,
     onContinueClick: () -> Unit,
-    onSignUpLinkClick: () -> Unit
+    onSignUpLinkClick: () -> Unit,
+    isBackendConfigured: Boolean = true,
+    verificationState: PhoneVerificationState = PhoneVerificationState(),
+    e164Preview: String = "",
+    onClearError: () -> Unit = {}
 ) {
     var countryDropdownExpanded by remember { mutableStateOf(false) }
     var showForgotDialog by remember { mutableStateOf(false) }
+    val isSending = verificationState.status == OtpStatus.SENDING_CODE
 
     LoyalChatWaveBackground {
         Box(
@@ -1251,11 +1345,26 @@ fun SignInScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Enter your phone number to explore LoyalChat",
+                            text = "Sign in with your verified phone number",
                             style = MaterialTheme.typography.bodyMedium,
                             color = SecondaryText,
                             textAlign = TextAlign.Center
                         )
+
+                        if (!isBackendConfigured) {
+                            Spacer(Modifier.height(12.dp))
+                            LoyalSetupNoticeBanner(
+                                message = "Supabase URL / publishable key is not configured yet in BuildConfig secrets."
+                            )
+                        }
+
+                        if (!verificationState.errorMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(12.dp))
+                            LoyalErrorBanner(
+                                message = verificationState.errorMessage,
+                                onDismiss = onClearError
+                            )
+                        }
 
                         Spacer(Modifier.height(22.dp))
 
@@ -1305,7 +1414,10 @@ fun SignInScreen(
 
                             OutlinedTextField(
                                 value = phoneNumber,
-                                onValueChange = onPhoneChange,
+                                onValueChange = {
+                                    if (verificationState.errorMessage != null) onClearError()
+                                    onPhoneChange(it)
+                                },
                                 label = { Text("Phone Number") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                 singleLine = true,
@@ -1314,7 +1426,19 @@ fun SignInScreen(
                                     focusedBorderColor = PrimaryBlue,
                                     unfocusedBorderColor = BorderBlue
                                 ),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("signin_phone_input")
+                            )
+                        }
+
+                        if (phoneNumber.isNotBlank() && e164Preview.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Verification code will be sent to $e164Preview",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PrimaryBlue,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
 
@@ -1322,7 +1446,7 @@ fun SignInScreen(
 
                         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                             Text(
-                                text = "Forgot Phone Number?",
+                                text = "Need Help Signing In?",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = PrimaryBlue,
                                 modifier = Modifier
@@ -1334,7 +1458,8 @@ fun SignInScreen(
                         Spacer(Modifier.height(18.dp))
 
                         GradientButton(
-                            text = "Continue",
+                            text = if (isSending) "Sending Code..." else "Continue",
+                            enabled = !isSending,
                             onClick = onContinueClick,
                             testTag = "signin_continue_button",
                             modifier = Modifier.fillMaxWidth()
@@ -1368,10 +1493,10 @@ fun SignInScreen(
     if (showForgotDialog) {
         AlertDialog(
             onDismissRequest = { showForgotDialog = false },
-            title = { Text("Account Recovery Preview") },
+            title = { Text("Phone Sign-In Help") },
             text = {
                 Text(
-                    "In a live release, you can recover your account via verified recovery email or LoyalChat support. You can continue immediately in this UI prototype using +265 999 123 456.",
+                    "Enter the country code and mobile number linked to your LoyalChat account. We will send a 6-digit SMS code via Firebase Authentication. For test numbers configured in Firebase Console, enter your test phone number and configured OTP code.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -1383,3 +1508,135 @@ fun SignInScreen(
         )
     }
 }
+
+@Composable
+fun CompleteProfileScreen(
+    initialFullName: String,
+    phoneE164: String,
+    isSaving: Boolean,
+    isUsernameAvailable: Boolean?,
+    onUsernameChangeCheck: (String) -> Unit,
+    onSaveProfile: (fullName: String, username: String, bio: String, location: String) -> Unit
+) {
+    var fullName by remember(initialFullName) { mutableStateOf(initialFullName) }
+    var username by remember {
+        mutableStateOf(
+            initialFullName.lowercase().replace(" ", "_").filter { it.isLetterOrDigit() || it == '_' }
+                .take(20)
+        )
+    }
+    var location by remember { mutableStateOf("Malawi") }
+    var bio by remember { mutableStateOf("Hey there! I am using LoyalChat.") }
+
+    LoyalChatWaveBackground {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                LoyalChatLogo(size = 70.dp)
+                Spacer(Modifier.height(10.dp))
+                LoyalChatWordmark(fontSize = 26.sp)
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = PureWhite.copy(alpha = 0.96f),
+                    border = BorderStroke(1.dp, BorderBlue),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Complete Your Profile",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = DeepNavy,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Verified phone: $phoneE164",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PrimaryBlue
+                        )
+
+                        OutlinedTextField(
+                            value = fullName,
+                            onValueChange = { fullName = it },
+                            label = { Text("Full Name") },
+                            leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null, tint = PrimaryBlue) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = PrimaryBlue, unfocusedBorderColor = BorderBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = {
+                                username = it
+                                onUsernameChangeCheck(it)
+                            },
+                            label = { Text("Username") },
+                            leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null, tint = PrimaryBlue) },
+                            supportingText = {
+                                when (isUsernameAvailable) {
+                                    true -> Text("Username is available", color = PrimaryBlue)
+                                    false -> Text("Username is already taken", color = MaterialTheme.colorScheme.error)
+                                    null -> Text("Letters, numbers, and underscores only")
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = PrimaryBlue, unfocusedBorderColor = BorderBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = location,
+                            onValueChange = { location = it },
+                            label = { Text("Location") },
+                            leadingIcon = { Icon(Icons.Filled.LocationOn, contentDescription = null, tint = PrimaryBlue) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = PrimaryBlue, unfocusedBorderColor = BorderBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = bio,
+                            onValueChange = { bio = it },
+                            label = { Text("Bio") },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = PrimaryBlue, unfocusedBorderColor = BorderBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(Modifier.height(6.dp))
+
+                        GradientButton(
+                            text = if (isSaving) "Saving Profile..." else "Finish Setup",
+                            enabled = !isSaving && fullName.trim().length >= 2 && username.trim().length >= 3,
+                            onClick = { onSaveProfile(fullName, username, bio, location) },
+                            testTag = "complete_profile_save_button",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

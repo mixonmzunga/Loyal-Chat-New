@@ -202,6 +202,10 @@ object SupabaseRowMapper {
         val dateLabel = formatDateSeparator(createdAt)
         val rawContent = asStr(row, "content").orEmpty()
 
+        val rawAttachType = asStr(row, "attachment_type")
+        val parsedMeta = com.example.model.ChatAttachmentMeta.parse(rawAttachType)
+        val isVoice = msgType == "voice_note" && !isDeleted
+
         return ChatMessage(
             id = id,
             conversationId = convId,
@@ -214,11 +218,14 @@ object SupabaseRowMapper {
             dateSeparator = if (dateLabel != previousDateLabel) dateLabel else null,
             reaction = reactionEmoji,
             attachmentUrl = if (isDeleted) null else (resolvedAttachmentUrl ?: asStr(row, "attachment_url")),
-            attachmentType = asStr(row, "attachment_type"),
+            attachmentType = rawAttachType,
+            attachmentName = if (isDeleted) null else parsedMeta.fileName,
+            attachmentSizeBytes = if (isDeleted) null else parsedMeta.sizeBytes,
+            stickerId = if (isDeleted) null else parsedMeta.stickerId,
             replyToMessageId = asStr(row, "reply_to_message_id"),
             replyToText = replyToText,
-            isVoiceNote = msgType == "voice_note" && !isDeleted,
-            voiceDuration = if (msgType == "voice_note") "0:14" else null,
+            isVoiceNote = isVoice,
+            voiceDuration = if (isVoice) (parsedMeta.durationLabel ?: "0:14") else null,
             isEdited = !isDeleted && updatedAt != null && createdAt != null && updatedAt != createdAt,
             isDeleted = isDeleted,
             rawCreatedAt = createdAt

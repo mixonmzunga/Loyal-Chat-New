@@ -1,6 +1,6 @@
 {
   "name": "LoyalChat",
-  "description": "Modern social messaging, voice & video calling, and community news platform UI prototype.",
+  "description": "Social messaging, group chat, calling preview, and community news platform powered by Firebase Auth and Supabase.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

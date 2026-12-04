@@ -7,6 +7,7 @@ object BackendConfig {
 
     private const val URL_PLACEHOLDER = "YOUR_PROJECT_REF"
     private const val KEY_PLACEHOLDER = "YOUR_SUPABASE_PUBLISHABLE_KEY"
+    private const val CLAIM_PLACEHOLDER = "YOUR_SUPABASE_CLAIM_FUNCTION_URL"
 
     val supabaseUrl: String
         get() = readBuildConfigString("SUPABASE_URL").trim().trimEnd('/')
@@ -15,7 +16,10 @@ object BackendConfig {
         get() = readBuildConfigString("SUPABASE_PUBLISHABLE_KEY").trim()
 
     val firebaseClaimFunctionUrl: String
-        get() = readBuildConfigString("SUPABASE_FIREBASE_CLAIM_FUNCTION_URL").trim()
+        get() = readBuildConfigString("SUPABASE_FIREBASE_CLAIM_FUNCTION_URL")
+            .trim()
+            .takeIf { it.startsWith("https://") && !it.contains(CLAIM_PLACEHOLDER, ignoreCase = true) }
+            .orEmpty()
 
     val isSupabaseConfigured: Boolean
         get() {

@@ -66,7 +66,7 @@ class ChatAndMessagingService(
         val latestMsgRows = supabase.select(
             table = "messages",
             queryParams = mapOf(
-                "select" to "id,conversation_id,sender_id,content,message_type,attachment_url,created_at,deleted_at",
+                "select" to "id,conversation_id,sender_id,content,message_type,attachment_type,attachment_url,created_at,deleted_at",
                 "conversation_id" to idFilter,
                 "order" to "created_at.desc",
                 "limit" to (convIds.size * 6).coerceAtLeast(30).toString()
@@ -108,12 +108,19 @@ class ChatAndMessagingService(
                 sender != currentProfileId && !deleted && created > lastReadMillis
             }
 
+            val msgType = latestMsg?.let { SupabaseRowMapper.asStr(it, "message_type") }
+            val attachType = latestMsg?.let { SupabaseRowMapper.asStr(it, "attachment_type") }.orEmpty()
+            val attachMeta = com.example.model.ChatAttachmentMeta.parse(attachType)
             val lastPreview = when {
                 latestMsg == null -> if (isGroup) "Group conversation ready" else "Start a conversation"
                 SupabaseRowMapper.asStr(latestMsg, "deleted_at") != null -> "Message deleted"
-                SupabaseRowMapper.asStr(latestMsg, "message_type") == "voice_note" -> "Voice message"
+                msgType == "voice_note" -> "Voice message" + (attachMeta.durationLabel?.let { " ($it)" } ?: "")
+                attachMeta.stickerId != null -> "Sticker" + (attachMeta.stickerLabel?.let { " • $it" } ?: "")
+                msgType == "file" -> attachMeta.fileName?.let { "Document • $it" } ?: "Document"
                 !SupabaseRowMapper.asStr(latestMsg, "content").isNullOrBlank() ->
                     SupabaseRowMapper.asStr(latestMsg, "content").orEmpty()
+                msgType == "video" -> "Video"
+                msgType == "image" -> "Photo"
                 else -> "Shared an attachment"
             }
 

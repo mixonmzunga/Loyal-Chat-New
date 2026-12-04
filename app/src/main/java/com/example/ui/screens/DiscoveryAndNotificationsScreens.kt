@@ -31,6 +31,8 @@ import com.example.ui.components.CategoryTabs
 import com.example.ui.components.ChatListItem
 import com.example.ui.components.ContactCard
 import com.example.ui.components.EmptyState
+import com.example.ui.components.InlineLoadingFooter
+import com.example.ui.components.LoadingPlaceholder
 import com.example.ui.components.LoyalSearchBar
 import com.example.ui.components.NewsPostCard
 import com.example.ui.components.NotificationItem
@@ -75,7 +77,9 @@ fun NotificationsScreen(
                     onSelect = onSelectUnreadOnly
                 )
             }
-            if (visibleNotifications.isEmpty()) {
+            if (state.isLoadingInitial && state.notifications.isEmpty()) {
+                LoadingPlaceholder()
+            } else if (visibleNotifications.isEmpty()) {
                 EmptyState(
                     icon = Icons.Filled.NotificationsNone,
                     title = "All caught up!",
@@ -126,23 +130,35 @@ fun SearchDiscoverScreen(
     var selectedTab by remember { mutableStateOf(DiscoverSectionTab.ALL) }
     val q = state.searchDiscoverQuery.trim()
 
-    val people = remember(state.users, q) {
-        state.users.filter {
-            q.isEmpty() || it.fullName.contains(q, ignoreCase = true) ||
-                it.username.contains(q, ignoreCase = true) ||
-                it.location.contains(q, ignoreCase = true)
+    val people = remember(state.users, state.searchResults.people, q) {
+        if (q.isNotEmpty() && state.searchResults.people.isNotEmpty()) {
+            state.searchResults.people
+        } else {
+            state.users.filter {
+                q.isEmpty() || it.fullName.contains(q, ignoreCase = true) ||
+                    it.username.contains(q, ignoreCase = true) ||
+                    it.location.contains(q, ignoreCase = true)
+            }
         }
     }
-    val groups = remember(state.conversations, q) {
-        state.conversations.filter { it.isGroup }.filter {
-            q.isEmpty() || it.title.contains(q, ignoreCase = true) ||
-                it.groupDescription.contains(q, ignoreCase = true)
+    val groups = remember(state.conversations, state.searchResults.groups, q) {
+        if (q.isNotEmpty() && state.searchResults.groups.isNotEmpty()) {
+            state.searchResults.groups
+        } else {
+            state.conversations.filter { it.isGroup }.filter {
+                q.isEmpty() || it.title.contains(q, ignoreCase = true) ||
+                    it.groupDescription.contains(q, ignoreCase = true)
+            }
         }
     }
-    val posts = remember(state.newsPosts, q) {
-        state.newsPosts.filter {
-            q.isEmpty() || it.content.contains(q, ignoreCase = true) ||
-                it.authorName.contains(q, ignoreCase = true)
+    val posts = remember(state.newsPosts, state.searchResults.posts, q) {
+        if (q.isNotEmpty() && state.searchResults.posts.isNotEmpty()) {
+            state.searchResults.posts
+        } else {
+            state.newsPosts.filter {
+                q.isEmpty() || it.content.contains(q, ignoreCase = true) ||
+                    it.authorName.contains(q, ignoreCase = true)
+            }
         }
     }
     val topics = remember(state.trendingTopics, q) {
@@ -178,9 +194,12 @@ fun SearchDiscoverScreen(
                     labelProvider = { it.label },
                     onSelect = { selectedTab = it }
                 )
+                if (state.isSearching) {
+                    InlineLoadingFooter(label = "Searching...")
+                }
             }
 
-            if (people.isEmpty() && groups.isEmpty() && posts.isEmpty() && topics.isEmpty()) {
+            if (people.isEmpty() && groups.isEmpty() && posts.isEmpty() && topics.isEmpty() && !state.isSearching) {
                 EmptyState(
                     icon = Icons.Filled.SearchOff,
                     title = "No matching results",
@@ -224,6 +243,7 @@ fun SearchDiscoverScreen(
                             ChatListItem(
                                 conversation = group,
                                 photoRes = null,
+                                avatarUrl = group.avatarUrl,
                                 onClick = { onOpenConversation(group.id) }
                             )
                         }
@@ -252,6 +272,7 @@ fun SearchDiscoverScreen(
                             key = { "disc_p_${it.id}" }
                         ) { post ->
                             val author = state.users.find { it.id == post.authorId }
+                                ?: if (post.authorId == state.currentUser.id) state.currentUser else null
                             NewsPostCard(
                                 post = post,
                                 author = author,

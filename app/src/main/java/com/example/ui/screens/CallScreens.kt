@@ -1,5 +1,20 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,9 +42,9 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Dialpad
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.PhoneCallback
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -41,28 +56,37 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.CallDirection
 import com.example.model.CallFilter
 import com.example.model.CallType
 import com.example.state.ActiveCallUiState
+import com.example.state.CallConnectionState
 import com.example.state.LoyalChatUiState
 import com.example.ui.components.AppHeader
 import com.example.ui.components.CallHistoryItem
@@ -79,7 +103,7 @@ import com.example.ui.theme.PrimaryBlue
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SkyBlue
 import com.example.ui.theme.SoftBlueTint
-import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
 
 @Composable
 fun CallHistoryScreen(
@@ -88,8 +112,7 @@ fun CallHistoryScreen(
     onSearchChange: (String) -> Unit,
     onFilterSelect: (CallFilter) -> Unit,
     onStartVoiceCall: (String, String) -> Unit,
-    onStartVideoCall: (String, String) -> Unit,
-    onPreviewIncomingCall: () -> Unit
+    onStartVideoCall: (String, String) -> Unit
 ) {
     val filteredCalls = remember(state.callHistory, state.selectedCallFilter, state.callSearchQuery) {
         state.callHistory.filter { call ->
@@ -113,36 +136,8 @@ fun CallHistoryScreen(
         ) {
             AppHeader(
                 title = "Calls",
-                subtitle = "Recent voice & video call logs",
-                onBackClick = onBackClick,
-                actions = {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = SoftBlueTint,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onPreviewIncomingCall)
-                            .padding(end = 4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PhoneCallback,
-                                contentDescription = "Preview incoming call",
-                                tint = PrimaryBlue,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Incoming UI",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = PrimaryBlue
-                            )
-                        }
-                    }
-                }
+                subtitle = "${filteredCalls.size} recent voice & video logs",
+                onBackClick = onBackClick
             )
 
             Column(
@@ -166,7 +161,7 @@ fun CallHistoryScreen(
                 EmptyState(
                     icon = Icons.Filled.Call,
                     title = "No call logs found",
-                    subtitle = "Switch filters or place a sample voice or video call from any chat."
+                    subtitle = "Switch filters or place a voice or video call from any chat."
                 )
             } else {
                 LazyColumn(
@@ -194,39 +189,105 @@ fun CallHistoryScreen(
 fun ActiveCallOverlay(
     call: ActiveCallUiState,
     state: LoyalChatUiState,
+    remoteVideoFrame: ImageBitmap? = null,
     onAccept: () -> Unit,
     onEndCall: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onToggleCamera: () -> Unit,
     onSwitchCamera: () -> Unit,
-    onToggleKeypad: () -> Unit
+    onToggleKeypad: () -> Unit,
+    onDtmfDigit: (Char) -> Unit = {},
+    onSendVideoFrame: (ImageProxy) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val contact = state.users.find { it.id == call.contactId }
+
+    var hasAudioPermission by remember(call.callId) {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasCameraPermission by remember(call.callId) {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        hasAudioPermission = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = results[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    LaunchedEffect(call.callId, call.callType) {
+        val needed = buildList {
+            if (!hasAudioPermission) add(Manifest.permission.RECORD_AUDIO)
+            if (call.callType == CallType.VIDEO && !hasCameraPermission) add(Manifest.permission.CAMERA)
+        }
+        if (needed.isNotEmpty()) {
+            permissionLauncher.launch(needed.toTypedArray())
+        }
+    }
 
     when {
         call.isIncoming -> IncomingCallScreen(
             call = call,
             contactPhotoRes = contact?.photoRes,
-            onAccept = onAccept,
+            contactAvatarUrl = call.contactAvatarUrl ?: contact?.avatarUrl,
+            onAccept = {
+                val needed = buildList {
+                    if (!hasAudioPermission) add(Manifest.permission.RECORD_AUDIO)
+                    if (call.callType == CallType.VIDEO && !hasCameraPermission) add(Manifest.permission.CAMERA)
+                }
+                if (needed.isNotEmpty()) {
+                    permissionLauncher.launch(needed.toTypedArray())
+                }
+                onAccept()
+            },
             onDecline = onEndCall
         )
         call.callType == CallType.VIDEO -> VideoCallScreen(
             call = call,
             contactPhotoRes = contact?.photoRes ?: R.drawable.img_social_portrait,
+            contactAvatarUrl = call.contactAvatarUrl ?: contact?.avatarUrl,
             currentUser = state.currentUser,
+            remoteVideoFrame = remoteVideoFrame,
+            hasCameraPermission = hasCameraPermission,
+            hasAudioPermission = hasAudioPermission,
+            onRequestCallPermissions = {
+                val needed = buildList {
+                    if (!hasAudioPermission) add(Manifest.permission.RECORD_AUDIO)
+                    if (!hasCameraPermission) add(Manifest.permission.CAMERA)
+                }
+                if (needed.isNotEmpty()) permissionLauncher.launch(needed.toTypedArray())
+            },
             onToggleMute = onToggleMute,
             onToggleCamera = onToggleCamera,
             onSwitchCamera = onSwitchCamera,
             onToggleSpeaker = onToggleSpeaker,
+            onSendVideoFrame = onSendVideoFrame,
             onEndCall = onEndCall
         )
         else -> VoiceCallScreen(
             call = call,
             contactPhotoRes = contact?.photoRes,
+            contactAvatarUrl = call.contactAvatarUrl ?: contact?.avatarUrl,
+            hasAudioPermission = hasAudioPermission,
+            onRequestMicPermission = {
+                permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            },
             onToggleMute = onToggleMute,
             onToggleSpeaker = onToggleSpeaker,
             onToggleKeypad = onToggleKeypad,
+            onDtmfDigit = onDtmfDigit,
             onEndCall = onEndCall
         )
     }
@@ -236,20 +297,34 @@ fun ActiveCallOverlay(
 fun VoiceCallScreen(
     call: ActiveCallUiState,
     contactPhotoRes: Int?,
+    contactAvatarUrl: String? = null,
+    hasAudioPermission: Boolean = true,
+    onRequestMicPermission: () -> Unit = {},
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onToggleKeypad: () -> Unit,
+    onDtmfDigit: (Char) -> Unit = {},
     onEndCall: () -> Unit
 ) {
-    var elapsedSeconds by remember(call.contactId) { mutableIntStateOf(12) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            elapsedSeconds += 1
+    val pulseTransition = rememberInfiniteTransition(label = "voice_pulse")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = if (call.connectionState == CallConnectionState.CONNECTED) 1.08f else 1.16f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1200),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "voice_ring_scale"
+    )
+    val statusLine = remember(call.connectionState, call.statusText, call.durationText, call.remoteMuted) {
+        val base = if (call.connectionState == CallConnectionState.CONNECTED) {
+            "${call.statusText} • ${call.durationText}"
+        } else {
+            call.statusText
         }
+        if (call.remoteMuted) "$base • Muted" else base
     }
-    val mins = (elapsedSeconds / 60).toString().padStart(2, '0')
-    val secs = (elapsedSeconds % 60).toString().padStart(2, '0')
+    var dialedDigits by remember(call.callId) { mutableStateOf("") }
 
     Box(
         modifier = Modifier
@@ -260,25 +335,50 @@ fun VoiceCallScreen(
             .testTag("voice_call_screen")
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize(),
+            modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(top = 24.dp)
+                modifier = Modifier.padding(top = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = PureWhite.copy(alpha = 0.14f)
                 ) {
-                    Text(
-                        text = "LoyalChat Voice • UI Preview",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = PureWhite.copy(alpha = 0.9f),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = Color(0xFFBAE6FD),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "LoyalChat HD Voice",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = PureWhite.copy(alpha = 0.94f)
+                        )
+                    }
+                }
+                if (!hasAudioPermission) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MissedCallRed.copy(alpha = 0.85f),
+                        modifier = Modifier.clickable(onClick = onRequestMicPermission)
+                    ) {
+                        Text(
+                            text = "Microphone permission needed • Tap to allow",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PureWhite,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
 
@@ -286,7 +386,8 @@ fun VoiceCallScreen(
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
-                            .size(180.dp)
+                            .size(182.dp)
+                            .scale(pulseScale)
                             .clip(CircleShape)
                             .background(SkyBlue.copy(alpha = 0.14f))
                     )
@@ -300,6 +401,7 @@ fun VoiceCallScreen(
                         name = call.contactName,
                         size = 118.dp,
                         photoRes = contactPhotoRes,
+                        avatarUrl = contactAvatarUrl,
                         colorStart = PrimaryBlue,
                         colorEnd = SkyBlue
                     )
@@ -313,7 +415,7 @@ fun VoiceCallScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "${call.statusText} • $mins:$secs",
+                    text = statusLine,
                     style = MaterialTheme.typography.titleMedium,
                     color = Color(0xFFBAE6FD)
                 )
@@ -371,9 +473,23 @@ fun VoiceCallScreen(
     if (call.showKeypad) {
         AlertDialog(
             onDismissRequest = onToggleKeypad,
-            title = { Text("Keypad Preview") },
+            title = { Text("Keypad") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SoftBlueTint,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = dialedDigits.ifBlank { "Tap digits to send DTMF tones" },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (dialedDigits.isBlank()) Color(0xFF64748B) else DeepNavy,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
                     listOf(
                         listOf("1", "2", "3"),
                         listOf("4", "5", "6"),
@@ -388,10 +504,20 @@ fun VoiceCallScreen(
                                 Surface(
                                     shape = CircleShape,
                                     color = SoftBlueTint,
-                                    modifier = Modifier.size(52.dp)
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            dialedDigits = (dialedDigits + key).takeLast(18)
+                                            key.firstOrNull()?.let(onDtmfDigit)
+                                        }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Text(key, style = MaterialTheme.typography.titleLarge, color = DeepNavy)
+                                        Text(
+                                            text = key,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = DeepNavy
+                                        )
                                     }
                                 }
                             }
@@ -401,7 +527,7 @@ fun VoiceCallScreen(
             },
             confirmButton = {
                 TextButton(onClick = onToggleKeypad) {
-                    Text("Hide", color = PrimaryBlue)
+                    Text("Close", color = PrimaryBlue)
                 }
             }
         )
@@ -412,9 +538,22 @@ fun VoiceCallScreen(
 fun IncomingCallScreen(
     call: ActiveCallUiState,
     contactPhotoRes: Int?,
+    contactAvatarUrl: String? = null,
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
+    val isVideo = call.callType == CallType.VIDEO
+    val pulseTransition = rememberInfiniteTransition(label = "incoming_pulse")
+    val ringScale by pulseTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "incoming_ring_scale"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -433,7 +572,7 @@ fun IncomingCallScreen(
                 modifier = Modifier.padding(top = 36.dp)
             ) {
                 Text(
-                    text = "Incoming Voice Call",
+                    text = if (isVideo) "Incoming Video Call" else "Incoming Voice Call",
                     style = MaterialTheme.typography.titleMedium,
                     color = Color(0xFFBAE6FD)
                 )
@@ -441,7 +580,8 @@ fun IncomingCallScreen(
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
-                            .size(164.dp)
+                            .size(168.dp)
+                            .scale(ringScale)
                             .clip(CircleShape)
                             .background(SkyBlue.copy(alpha = 0.22f))
                     )
@@ -449,6 +589,7 @@ fun IncomingCallScreen(
                         name = call.contactName,
                         size = 128.dp,
                         photoRes = contactPhotoRes,
+                        avatarUrl = contactAvatarUrl,
                         colorStart = PrimaryBlue,
                         colorEnd = SkyBlue
                     )
@@ -461,9 +602,9 @@ fun IncomingCallScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "LoyalChat Audio • Preview",
+                    text = if (isVideo) "LoyalChat HD Video" else "LoyalChat HD Audio",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = PureWhite.copy(alpha = 0.8f)
+                    color = PureWhite.copy(alpha = 0.85f)
                 )
             }
 
@@ -505,7 +646,7 @@ fun IncomingCallScreen(
                             .testTag("accept_call_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Call,
+                            imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
                             contentDescription = "Accept call",
                             tint = PureWhite,
                             modifier = Modifier.size(30.dp)
@@ -523,22 +664,36 @@ fun IncomingCallScreen(
 fun VideoCallScreen(
     call: ActiveCallUiState,
     contactPhotoRes: Int,
+    contactAvatarUrl: String? = null,
     currentUser: com.example.model.UserProfile,
+    remoteVideoFrame: ImageBitmap? = null,
+    hasCameraPermission: Boolean = true,
+    hasAudioPermission: Boolean = true,
+    onRequestCallPermissions: () -> Unit = {},
     onToggleMute: () -> Unit,
     onToggleCamera: () -> Unit,
     onSwitchCamera: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onSendVideoFrame: (ImageProxy) -> Unit = {},
     onEndCall: () -> Unit
 ) {
-    var elapsedSeconds by remember(call.contactId) { mutableIntStateOf(12) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            elapsedSeconds += 1
-        }
+    val hasRemoteStream = remoteVideoFrame != null &&
+        call.remoteCameraOn &&
+        call.connectionState == CallConnectionState.CONNECTED
+
+    val statusBadgeText = if (call.connectionState == CallConnectionState.CONNECTED) {
+        call.durationText
+    } else {
+        call.statusText
     }
-    val mins = (elapsedSeconds / 60).toString().padStart(2, '0')
-    val secs = (elapsedSeconds % 60).toString().padStart(2, '0')
+
+    val subStatusText = when {
+        call.connectionState != CallConnectionState.CONNECTED -> call.statusText
+        !call.remoteCameraOn -> "${call.contactName} paused camera"
+        call.remoteMuted -> "${call.contactName} muted microphone"
+        !call.isCameraOn -> "Your camera is paused"
+        else -> "Live HD Video"
+    }
 
     Box(
         modifier = Modifier
@@ -546,20 +701,67 @@ fun VideoCallScreen(
             .background(DeepNavy)
             .testTag("video_call_screen")
     ) {
-        // Large remote participant visual
-        Image(
-            painter = painterResource(id = contactPhotoRes),
-            contentDescription = "Video call participant ${call.contactName}",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        // Remote participant video feed or clean avatar backdrop while connecting
+        if (hasRemoteStream && remoteVideoFrame != null) {
+            Image(
+                bitmap = remoteVideoFrame,
+                contentDescription = "Video feed from ${call.contactName}",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(LoyalChatCallGradient),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!contactAvatarUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = contactAvatarUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alpha = 0.28f,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    ProfileAvatar(
+                        name = call.contactName,
+                        size = 116.dp,
+                        photoRes = contactPhotoRes,
+                        avatarUrl = contactAvatarUrl,
+                        colorStart = PrimaryBlue,
+                        colorEnd = SkyBlue
+                    )
+                    Text(
+                        text = call.contactName,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = PureWhite,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (call.connectionState == CallConnectionState.CONNECTED && !call.remoteCameraOn) {
+                            "Camera paused"
+                        } else {
+                            call.statusText
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFBAE6FD)
+                    )
+                }
+            }
+        }
 
         // Gradient scrims for legibility
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(140.dp)
-                .background(Brush.verticalGradient(listOf(DeepNavy.copy(alpha = 0.7f), Color.Transparent)))
+                .height(150.dp)
+                .background(Brush.verticalGradient(listOf(DeepNavy.copy(alpha = 0.72f), Color.Transparent)))
         )
         Box(
             modifier = Modifier
@@ -569,7 +771,7 @@ fun VideoCallScreen(
                 .background(Brush.verticalGradient(listOf(Color.Transparent, DeepNavy.copy(alpha = 0.85f))))
         )
 
-        // Top Bar + Picture-in-Picture Self Preview
+        // Top Bar + Real CameraX Picture-in-Picture Self Preview
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -578,13 +780,13 @@ fun VideoCallScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = DeepNavy.copy(alpha = 0.65f)
                 ) {
                     Text(
-                        text = "$mins:$secs",
+                        text = statusBadgeText,
                         color = PureWhite,
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -595,22 +797,44 @@ fun VideoCallScreen(
                     text = call.contactName,
                     style = MaterialTheme.typography.titleLarge,
                     color = PureWhite,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (call.isCameraOn) "Video Preview Active" else "Your camera is paused",
+                    text = subStatusText,
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFBAE6FD)
                 )
+                if (!hasAudioPermission || !hasCameraPermission) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MissedCallRed.copy(alpha = 0.88f),
+                        modifier = Modifier.clickable(onClick = onRequestCallPermissions)
+                    ) {
+                        Text(
+                            text = "Tap to allow camera & mic",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PureWhite,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
             }
 
-            // Picture-in-picture self preview
+            // Picture-in-picture live CameraX self preview
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = PrimaryBlue,
                 border = BorderStroke(2.dp, PureWhite),
                 shadowElevation = 6.dp,
-                modifier = Modifier.size(width = 96.dp, height = 132.dp)
+                modifier = Modifier
+                    .size(width = 104.dp, height = 142.dp)
+                    .clickable(onClick = {
+                        if (!hasCameraPermission) onRequestCallPermissions() else onSwitchCamera()
+                    })
+                    .testTag("video_pip_preview")
             ) {
                 Box(
                     modifier = Modifier
@@ -618,28 +842,61 @@ fun VideoCallScreen(
                         .background(LoyalChatCallGradient),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (call.isCameraOn) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            ProfileAvatar(
-                                name = currentUser.fullName,
-                                size = 54.dp,
-                                photoRes = currentUser.photoRes,
-                                colorStart = PrimaryBlue,
-                                colorEnd = SkyBlue
-                            )
-                            Spacer(Modifier.height(6.dp))
+                    if (call.isCameraOn && hasCameraPermission) {
+                        CameraXSelfPreview(
+                            isFrontCamera = call.isFrontCamera,
+                            onAnalyzeFrame = onSendVideoFrame,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = DeepNavy.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 6.dp)
+                        ) {
                             Text(
-                                text = if (call.isFrontCamera) "You (Front)" else "You (Back)",
+                                text = if (call.isFrontCamera) "Front" else "Back",
+                                color = PureWhite,
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (!hasCameraPermission) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VideocamOff,
+                                contentDescription = "Camera permission required",
+                                tint = PureWhite.copy(alpha = 0.85f)
+                            )
+                            Text(
+                                text = "Allow Cam",
                                 color = PureWhite,
                                 fontSize = 10.sp
                             )
                         }
                     } else {
-                        Icon(
-                            imageVector = Icons.Filled.VideocamOff,
-                            contentDescription = "Camera off",
-                            tint = PureWhite.copy(alpha = 0.8f)
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ProfileAvatar(
+                                name = currentUser.fullName,
+                                size = 46.dp,
+                                photoRes = currentUser.photoRes,
+                                avatarUrl = currentUser.avatarUrl
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.VideocamOff,
+                                contentDescription = "Camera off",
+                                tint = PureWhite.copy(alpha = 0.85f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -648,16 +905,16 @@ fun VideoCallScreen(
         // Floating Control Dock
         Surface(
             shape = RoundedCornerShape(32.dp),
-            color = DeepNavy.copy(alpha = 0.78f),
+            color = DeepNavy.copy(alpha = 0.82f),
             border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.2f)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .safeDrawingPadding()
-                .padding(horizontal = 20.dp, vertical = 22.dp)
+                .padding(horizontal = 16.dp, vertical = 22.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 VideoDockButton(
@@ -697,6 +954,80 @@ fun VideoCallScreen(
             }
         }
     }
+}
+
+@Composable
+private fun CameraXSelfPreview(
+    isFrontCamera: Boolean,
+    onAnalyzeFrame: (ImageProxy) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val previewView = remember(context) {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                ProcessCameraProvider.getInstance(context).get().unbindAll()
+            }
+            analysisExecutor.shutdownNow()
+        }
+    }
+
+    LaunchedEffect(isFrontCamera, lifecycleOwner) {
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        providerFuture.addListener(
+            {
+                runCatching {
+                    val cameraProvider = providerFuture.get()
+                    val preferred = if (isFrontCamera) {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    }
+                    val fallback = if (isFrontCamera) {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    }
+                    val selector = when {
+                        cameraProvider.hasCamera(preferred) -> preferred
+                        cameraProvider.hasCamera(fallback) -> fallback
+                        else -> return@runCatching
+                    }
+
+                    val preview = Preview.Builder().build().apply {
+                        surfaceProvider = previewView.surfaceProvider
+                    }
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .apply {
+                            setAnalyzer(analysisExecutor) { imageProxy ->
+                                onAnalyzeFrame(imageProxy)
+                            }
+                        }
+
+                    cameraProvider.unbindAll()
+                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                }
+            },
+            mainExecutor
+        )
+    }
+
+    AndroidView(
+        factory = { previewView },
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -740,7 +1071,7 @@ private fun VideoDockButton(
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(46.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(if (active) PrimaryBlue else PureWhite.copy(alpha = 0.16f))
     ) {

@@ -1,6 +1,10 @@
 package com.example.backend.firebase
 
 import android.app.Activity
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import com.example.BuildConfig
 import com.example.backend.BackendException
 import com.example.backend.validation.InputValidators
 import com.example.backend.validation.ValidationResult
@@ -10,6 +14,7 @@ import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.PhoneAuthCredential
@@ -79,7 +84,11 @@ interface PhoneAuthController : AuthTokenProvider {
 }
 
 class FirebaseAuthService(
-    private val httpClient: OkHttpClient = OkHttpClient()
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .build()
 ) : PhoneAuthController {
 
     private val auth: FirebaseAuth by lazy { Firebase.auth }
@@ -95,13 +104,19 @@ class FirebaseAuthService(
 
     override fun restoreSession() {
         val current = auth.currentUser
-        _currentSession.value = current?.toSession()
+        if (current != null && _currentSession.value?.firebaseUid != current.uid) {
+            _currentSession.value = current.toSession()
+        }
         if (authStateListener == null) {
             val listener = FirebaseAuth.AuthStateListener { fbAuth ->
                 val user = fbAuth.currentUser
-                _currentSession.value = user?.toSession()
                 if (user == null) {
                     roleSyncedForUid = null
+                    _currentSession.value = null
+                } else {
+                    _currentSession.update { prev ->
+                        if (prev?.firebaseUid == user.uid) prev else user.toSession()
+                    }
                 }
             }
             authStateListener = listener
@@ -186,9 +201,28 @@ class FirebaseAuthService(
                     }
                     if (cont.isActive) cont.resume(Result.success(Unit))
                 }
+
+                override fun onCodeAutoRetrievalTimeOut(verificationId: String) {
+                    _verificationState.update { state ->
+                        state.copy(
+                            verificationId = verificationId,
+                            status = if (state.status == OtpStatus.SENDING_CODE) OtpStatus.CODE_SENT else state.status
+                        )
+                    }
+                }
             }
 
             try {
+                // On debug emulators or devices lacking Play Store, Play Integrity fails with
+                // error -9 (CANNOT_BIND_TO_SERVICE). Skip straight to the reCAPTCHA fallback
+                // while preserving Play Integrity on physical devices and all release builds.
+                if (BuildConfig.DEBUG) {
+                    runCatching {
+                        auth.firebaseAuthSettings.forceRecaptchaFlowForTesting(
+                            shouldBypassPlayIntegrity(activity)
+                        )
+                    }
+                }
                 val optionsBuilder = PhoneAuthOptions.newBuilder(auth)
                     .setPhoneNumber(phoneE164)
                     .setTimeout(60L, TimeUnit.SECONDS)
@@ -255,6 +289,11 @@ class FirebaseAuthService(
     override suspend fun getIdToken(forceRefresh: Boolean): String? {
         val user = auth.currentUser ?: return null
         val token = fetchFirebaseToken(user, forceRefresh) ?: return null
+
+        if (hasAuthenticatedRoleClaim(token)) {
+            roleSyncedForUid = user.uid
+            return token
+        }
 
         // If an optional server-side role-claim Edge Function URL is configured and this UID
         // hasn't synced its `role: "authenticated"` claim yet, call it and refresh the token.
@@ -344,26 +383,130 @@ class FirebaseAuthService(
             )
         }
         if (ex is FirebaseAuthInvalidCredentialsException) {
-            return when (ex.errorCode) {
-                "ERROR_INVALID_VERIFICATION_CODE" ->
-                    BackendException.ValidationException("Incorrect 6-digit verification code. Check the SMS and try again.")
-                "ERROR_SESSION_EXPIRED" ->
-                    BackendException.UnauthorizedException("Verification code expired. Tap Resend Code to get a new SMS.")
-                "ERROR_INVALID_PHONE_NUMBER" ->
-                    BackendException.ValidationException("Invalid phone number format. Include your country code.")
+            return mapFirebaseErrorDetails(ex.errorCode, ex.localizedMessage)
+        }
+        if (ex is FirebaseAuthException) {
+            return mapFirebaseErrorDetails(ex.errorCode, ex.localizedMessage)
+        }
+        return mapFirebaseErrorDetails(null, ex.localizedMessage ?: ex.message)
+    }
+
+    internal companion object {
+        internal fun mapFirebaseErrorDetails(errorCode: String?, rawMessage: String?): BackendException {
+            val code = errorCode.orEmpty().uppercase()
+            val msg = rawMessage.orEmpty()
+            val lowerMsg = msg.lowercase()
+
+            return when {
+                code == "ERROR_OPERATION_NOT_ALLOWED" ||
+                    lowerMsg.contains("17006") ||
+                    lowerMsg.contains("operation_not_allowed") ||
+                    lowerMsg.contains("operation is not allowed") ->
+                    BackendException.NotConfiguredException(
+                        "Phone Sign-In is disabled or restricted in Firebase Console (code 17006). Enable Authentication -> Sign-in method -> Phone for project gen-lang-client-0598048525 and allow your SMS region (+265)."
+                    )
+
+                code == "ERROR_INVALID_VERIFICATION_CODE" ->
+                    BackendException.ValidationException(
+                        "Incorrect 6-digit verification code. Check the SMS and try again."
+                    )
+
+                code == "ERROR_SESSION_EXPIRED" ->
+                    BackendException.UnauthorizedException(
+                        "Verification code expired. Tap Resend Code to get a new SMS."
+                    )
+
+                code == "ERROR_INVALID_PHONE_NUMBER" ->
+                    BackendException.ValidationException(
+                        "Invalid phone number format. Include your country code."
+                    )
+
+                code == "ERROR_QUOTA_EXCEEDED" ||
+                    code == "ERROR_TOO_MANY_REQUESTS" ||
+                    lowerMsg.contains("quota exceeded") ||
+                    lowerMsg.contains("too many requests") ->
+                    BackendException.ValidationException(
+                        "SMS verification quota or rate limit reached. Wait a moment or use a Firebase Console Test Phone Number."
+                    )
+
+                code == "ERROR_APP_NOT_AUTHORIZED" ||
+                    code == "ERROR_INVALID_APP_CREDENTIAL" ||
+                    code == "ERROR_CAPTCHA_CHECK_FAILED" ||
+                    code == "ERROR_MISSING_CLIENT_IDENTIFIER" ||
+                    lowerMsg.contains("integrity api error") ||
+                    lowerMsg.contains("cannot_bind_to_service") ||
+                    lowerMsg.contains("recaptcha") ||
+                    lowerMsg.contains("app verification") ||
+                    lowerMsg.contains("not authorized") ->
+                    BackendException.NotConfiguredException(
+                        "App verification via Play Integrity / reCAPTCHA failed on this device or emulator. Confirm SHA-1/SHA-256 fingerprints in Firebase Console or add a Test Phone Number under Phone Sign-In settings."
+                    )
+
                 else ->
-                    BackendException.ValidationException(ex.localizedMessage ?: "Invalid verification credentials.")
+                    BackendException.ServerException(
+                        msg.ifBlank { "Phone verification failed." }
+                    )
             }
         }
-        val msg = ex.localizedMessage ?: "Phone verification failed."
-        return if (msg.contains("not authorized", ignoreCase = true) ||
-            msg.contains("operation is not allowed", ignoreCase = true)
-        ) {
-            BackendException.NotConfiguredException(
-                "Firebase Phone Auth or SMS region (+265) is not enabled in Firebase Console for this project."
-            )
-        } else {
-            BackendException.ServerException(msg)
+
+        internal fun isEmulatorBuild(
+            fingerprint: String = Build.FINGERPRINT.orEmpty(),
+            model: String = Build.MODEL.orEmpty(),
+            hardware: String = Build.HARDWARE.orEmpty(),
+            product: String = Build.PRODUCT.orEmpty(),
+            manufacturer: String = Build.MANUFACTURER.orEmpty()
+        ): Boolean {
+            val fp = fingerprint.lowercase()
+            val m = model.lowercase()
+            val hw = hardware.lowercase()
+            val prod = product.lowercase()
+            val mfg = manufacturer.lowercase()
+            return fp.startsWith("generic") ||
+                fp.startsWith("unknown") ||
+                fp.contains("emulator") ||
+                m.contains("google_sdk") ||
+                m.contains("emulator") ||
+                m.contains("android sdk built for") ||
+                m.contains("cuttlefish") ||
+                hw.contains("goldfish") ||
+                hw.contains("ranchu") ||
+                hw.contains("cutf_cvm") ||
+                prod.contains("sdk_gphone") ||
+                prod.contains("emulator") ||
+                prod.contains("simulator") ||
+                prod.contains("vbox86p") ||
+                prod.contains("vsoc_") ||
+                mfg.contains("genymotion")
+        }
+
+        private fun shouldBypassPlayIntegrity(context: Context): Boolean {
+            if (isEmulatorBuild()) return true
+            val hasPlayStore = runCatching {
+                val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.packageManager.getApplicationInfo(
+                        "com.android.vending",
+                        PackageManager.ApplicationInfoFlags.of(0L)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getApplicationInfo("com.android.vending", 0)
+                }
+                appInfo.enabled
+            }.getOrDefault(false)
+            return !hasPlayStore
+        }
+
+        internal fun hasAuthenticatedRoleClaim(jwt: String): Boolean {
+            return try {
+                val parts = jwt.split('.')
+                if (parts.size < 2) return false
+                val decodedBytes = java.util.Base64.getUrlDecoder().decode(parts[1])
+                val payloadJson = String(decodedBytes, Charsets.UTF_8)
+                val parsed = com.example.backend.supabase.SupabaseJson.parseObject(payloadJson)
+                (parsed?.get("role") as? String) == "authenticated"
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 }

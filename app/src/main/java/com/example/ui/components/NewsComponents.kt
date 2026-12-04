@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,13 +23,14 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.DropdownMenu
@@ -44,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,7 +60,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.example.model.AppNotification
 import com.example.model.NewsPost
 import com.example.model.NotificationType
@@ -94,9 +93,17 @@ fun NewsPostCard(
     isOwnPost: Boolean = false,
     onEditClick: (() -> Unit)? = null,
     onDeleteClick: (() -> Unit)? = null,
-    onReportClick: (() -> Unit)? = null
+    onReportClick: (() -> Unit)? = null,
+    onViewCommentsClick: (() -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var saveVideoTrigger by remember { mutableIntStateOf(0) }
+    val resolvedVideoUrl = remember(post.mediaUrl, post.mediaUrls, post.visualType) {
+        if (post.visualType == PostVisualType.VIDEO_PREVIEW) {
+            post.mediaUrl?.takeIf { it.isNotBlank() }
+                ?: post.mediaUrls.firstOrNull { it.isNotBlank() }
+        } else null
+    }
 
     Surface(
         modifier = modifier
@@ -171,6 +178,15 @@ fun NewsPostCard(
                                 onSaveClick()
                             }
                         )
+                        if (resolvedVideoUrl != null) {
+                            DropdownMenuItem(
+                                text = { Text("Save Video") },
+                                onClick = {
+                                    menuExpanded = false
+                                    saveVideoTrigger++
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("View Profile") },
                             onClick = {
@@ -188,6 +204,14 @@ fun NewsPostCard(
                         if (isOwnPost && onEditClick != null) {
                             DropdownMenuItem(
                                 text = { Text("Edit Post") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = null,
+                                        tint = PrimaryBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
                                 onClick = {
                                     menuExpanded = false
                                     onEditClick()
@@ -197,6 +221,14 @@ fun NewsPostCard(
                         if (isOwnPost && onDeleteClick != null) {
                             DropdownMenuItem(
                                 text = { Text("Delete Post", color = MissedCallRed) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MissedCallRed,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
                                 onClick = {
                                     menuExpanded = false
                                     onDeleteClick()
@@ -270,36 +302,12 @@ fun NewsPostCard(
                     val remoteUrls = post.mediaUrls.ifEmpty {
                         listOfNotNull(post.mediaUrl?.takeIf { it.isNotBlank() })
                     }
-                    if (remoteUrls.size > 1) {
+                    if (remoteUrls.isNotEmpty()) {
                         Spacer(Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            remoteUrls.forEach { url ->
-                                AsyncImage(
-                                    model = url,
-                                    contentDescription = "Post photo",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .width(240.dp)
-                                        .height(190.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                )
-                            }
-                        }
-                    } else if (remoteUrls.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
-                        AsyncImage(
-                            model = remoteUrls.first(),
-                            contentDescription = "Post photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(205.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                        PostPhotoGrid(
+                            postId = post.id,
+                            imageUrls = remoteUrls,
+                            authorName = post.authorName
                         )
                     } else if (post.imageRes != null) {
                         Spacer(Modifier.height(12.dp))
@@ -309,75 +317,22 @@ fun NewsPostCard(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(200.dp)
+                                .height(220.dp)
                                 .clip(RoundedCornerShape(16.dp))
                         )
                     }
                 }
                 PostVisualType.VIDEO_PREVIEW -> {
-                    val hasRemote = !post.mediaUrl.isNullOrBlank()
-                    if (hasRemote || post.imageRes != null) {
+                    if (resolvedVideoUrl != null || post.imageRes != null) {
                         Spacer(Modifier.height(12.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(200.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(DeepNavy)
-                        ) {
-                            if (hasRemote) {
-                                AsyncImage(
-                                    model = post.mediaUrl,
-                                    contentDescription = "Video preview",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.matchParentSize()
-                                )
-                            } else if (post.imageRes != null) {
-                                Image(
-                                    painter = painterResource(id = post.imageRes),
-                                    contentDescription = "Video preview",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.matchParentSize()
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .background(DeepNavy.copy(alpha = 0.28f))
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = PureWhite.copy(alpha = 0.92f),
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .align(Alignment.Center)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = "Play video",
-                                        tint = PrimaryBlue,
-                                        modifier = Modifier.size(32.dp)
-                                    )
-                                }
-                            }
-                            if (post.videoDuration != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = DeepNavy.copy(alpha = 0.78f),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(10.dp)
-                                ) {
-                                    Text(
-                                        text = post.videoDuration,
-                                        color = PureWhite,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                        }
+                        PostedVideoPlayerCard(
+                            postId = post.id,
+                            videoUrl = resolvedVideoUrl,
+                            authorName = post.authorName,
+                            fallbackDuration = post.videoDuration,
+                            fallbackImageRes = post.imageRes,
+                            externalSaveTrigger = saveVideoTrigger
+                        )
                     }
                 }
                 PostVisualType.LOYALCHAT_PROMO -> {
@@ -566,6 +521,21 @@ fun NewsPostCard(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+            }
+
+            if (post.commentsCount > 0 && onViewCommentsClick != null) {
+                Text(
+                    text = if (post.commentsCount == 1) "View 1 comment" else "View all ${post.commentsCount} comments",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SecondaryText,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onViewCommentsClick)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("view_comments_${post.id}")
+                )
             }
         }
     }

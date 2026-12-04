@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
@@ -64,6 +65,7 @@ import com.example.ui.components.AppHeader
 import com.example.ui.components.ContactCard
 import com.example.ui.components.LoyalChatLogo
 import com.example.ui.components.LoyalChatWordmark
+import com.example.ui.components.LoyalSetupNoticeBanner
 import com.example.ui.components.SettingsItem
 import com.example.ui.components.SettingsToggleItem
 import com.example.ui.theme.BorderBlue
@@ -86,9 +88,11 @@ fun SettingsScreen(
     onAboutClick: () -> Unit,
     onTermsClick: () -> Unit,
     onPrivacyPolicyClick: () -> Unit,
-    onLogoutConfirm: () -> Unit
+    onLogoutConfirm: () -> Unit,
+    onDeleteAccountConfirm: () -> Unit = {}
 ) {
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
 
     LoyalChatAppBackground(isDarkTheme = state.appearancePrefs.darkMode) {
         Column(
@@ -103,6 +107,13 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (!state.isBackendConfigured) {
+                    item {
+                        LoyalSetupNoticeBanner(
+                            message = "Supabase URL / publishable key is not configured in BuildConfig secrets."
+                        )
+                    }
+                }
                 item { SettingsSectionHeader("ACCOUNT") }
                 item {
                     SettingsItem(
@@ -255,6 +266,27 @@ fun SettingsScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Log Out", style = MaterialTheme.typography.labelLarge)
                         }
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { showDeleteAccountDialog = true },
+                            enabled = !state.isDeletingAccount,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MissedCallRed.copy(alpha = 0.35f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MissedCallRed
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("delete_account_button")
+                        ) {
+                            Icon(Icons.Filled.DeleteForever, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (state.isDeletingAccount) "Deleting Account..." else "Delete Account",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                     Spacer(Modifier.height(20.dp))
                 }
@@ -266,7 +298,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showLogoutDialog = false },
             title = { Text("Log Out of LoyalChat?") },
-            text = { Text("Return to the Sign In screen? All sample data will remain ready in this UI prototype.") },
+            text = { Text("Sign out of your LoyalChat account on this device?") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -279,6 +311,33 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showLogoutDialog = false }) {
+                    Text("Cancel", color = PrimaryBlue)
+                }
+            }
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAccountDialog = false },
+            title = { Text("Delete Account Permanently?") },
+            text = {
+                Text(
+                    "This will remove your profile, messages, posts, comments, and media from LoyalChat and sign you out. This action cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteAccountDialog = false
+                        onDeleteAccountConfirm()
+                    }
+                ) {
+                    Text("Delete Account", color = MissedCallRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAccountDialog = false }) {
                     Text("Cancel", color = PrimaryBlue)
                 }
             }
@@ -360,7 +419,7 @@ fun PrivacySettingsScreen(
 ) {
     val prefs = state.privacyPrefs
     val visibilityOptions = listOf("Everyone", "Contacts", "Nobody")
-    val blockedUsers = state.users.filter { it.id in state.blockedUserIds }
+    val blockedUsers = state.blockedUsers
 
     LoyalChatAppBackground(isDarkTheme = state.appearancePrefs.darkMode) {
         Column(
@@ -546,8 +605,8 @@ fun HelpSupportScreen(
 ) {
     val faqs = listOf(
         "How do I start a group chat?" to "Open the Chats tab and tap the Group Add icon in the top bar or New Chat > Create New Group.",
-        "Can I share photos and polls on News?" to "Yes! Tap 'What's on your mind?' on the News feed to preview photos, videos, locations, and polls.",
-        "Is this a frontend UI prototype?" to "Yes. All messages, profiles, calls, and news items use local sample data to showcase the LoyalChat design."
+        "Can I share photos and polls on News?" to "Yes! Tap 'What's on your mind?' on the News feed to upload photos, videos, locations, feelings, and polls.",
+        "How does LoyalChat sync my data?" to "Phone sign-in uses Firebase Authentication, and profiles, chats, groups, and News posts sync via Supabase PostgreSQL, Storage, and Realtime. Voice/video call screens and push alerts are currently UI previews."
     )
 
     LoyalChatAppBackground(isDarkTheme = state.appearancePrefs.darkMode) {

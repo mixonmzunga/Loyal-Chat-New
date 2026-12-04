@@ -6,6 +6,8 @@ import com.example.backend.supabase.SupabaseJson
 import com.example.backend.validation.InputValidators
 import com.example.backend.validation.ValidationResult
 import com.example.model.UserProfile
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 class ProfileAndFollowService(
     private val supabase: SupabaseClient
@@ -154,7 +156,7 @@ class ProfileAndFollowService(
         searchQuery: String = "",
         limit: Int = 50,
         offset: Int = 0
-    ): List<UserProfile> {
+    ): List<UserProfile> = coroutineScope {
         val params = buildMap {
             put("select", "id,full_name,username,bio,avatar_url,cover_image_url,location,is_verified,is_online,last_seen_at,profile_visibility,created_at")
             put("id", "neq.$currentProfileId")
@@ -167,11 +169,15 @@ class ProfileAndFollowService(
             }
         }
 
-        val rows = supabase.select("public_profiles", params)
-        val followingIds = getFollowingIds(currentProfileId)
-        val followerIds = getFollowerIds(currentProfileId)
+        val rowsDeferred = async { supabase.select("public_profiles", params) }
+        val followingDeferred = async { getFollowingIds(currentProfileId) }
+        val followerDeferred = async { getFollowerIds(currentProfileId) }
 
-        return rows.map { row ->
+        val rows = rowsDeferred.await()
+        val followingIds = followingDeferred.await()
+        val followerIds = followerDeferred.await()
+
+        rows.map { row ->
             val id = SupabaseRowMapper.asStr(row, "id").orEmpty()
             SupabaseRowMapper.toUserProfile(
                 row = row,
@@ -184,16 +190,22 @@ class ProfileAndFollowService(
     suspend fun fetchProfileById(
         targetProfileId: String,
         currentProfileId: String
-    ): UserProfile? {
-        val rows = supabase.select(
-            table = "public_profiles",
-            queryParams = mapOf("id" to "eq.$targetProfileId", "limit" to "1")
-        )
-        val row = rows.firstOrNull() ?: return null
-        val followingIds = getFollowingIds(currentProfileId)
-        val followerIds = getFollowerIds(currentProfileId)
-        val counts = fetchProfileCounts(targetProfileId)
-        return SupabaseRowMapper.toUserProfile(
+    ): UserProfile? = coroutineScope {
+        val rowsDeferred = async {
+            supabase.select(
+                table = "public_profiles",
+                queryParams = mapOf("id" to "eq.$targetProfileId", "limit" to "1")
+            )
+        }
+        val followingDeferred = async { getFollowingIds(currentProfileId) }
+        val followerDeferred = async { getFollowerIds(currentProfileId) }
+        val countsDeferred = async { fetchProfileCounts(targetProfileId) }
+
+        val row = rowsDeferred.await().firstOrNull() ?: return@coroutineScope null
+        val followingIds = followingDeferred.await()
+        val followerIds = followerDeferred.await()
+        val counts = countsDeferred.await()
+        SupabaseRowMapper.toUserProfile(
             row = row,
             isFollowing = targetProfileId in followingIds,
             isFollower = targetProfileId in followerIds,
@@ -206,16 +218,22 @@ class ProfileAndFollowService(
     suspend fun fetchProfilesByIds(
         ids: Collection<String>,
         currentProfileId: String
-    ): Map<String, UserProfile> {
+    ): Map<String, UserProfile> = coroutineScope {
         val unique = ids.filter { it.isNotBlank() }.distinct()
-        if (unique.isEmpty()) return emptyMap()
-        val rows = supabase.select(
-            table = "public_profiles",
-            queryParams = mapOf("id" to "in.(${unique.joinToString(",")})")
-        )
-        val followingIds = getFollowingIds(currentProfileId)
-        val followerIds = getFollowerIds(currentProfileId)
-        return rows.associate { row ->
+        if (unique.isEmpty()) return@coroutineScope emptyMap()
+        val rowsDeferred = async {
+            supabase.select(
+                table = "public_profiles",
+                queryParams = mapOf("id" to "in.(${unique.joinToString(",")})")
+            )
+        }
+        val followingDeferred = async { getFollowingIds(currentProfileId) }
+        val followerDeferred = async { getFollowerIds(currentProfileId) }
+
+        val rows = rowsDeferred.await()
+        val followingIds = followingDeferred.await()
+        val followerIds = followerDeferred.await()
+        rows.associate { row ->
             val id = SupabaseRowMapper.asStr(row, "id").orEmpty()
             id to SupabaseRowMapper.toUserProfile(
                 row = row,
@@ -278,27 +296,33 @@ class ProfileAndFollowService(
         val following: Int
     )
 
-    private suspend fun fetchProfileCounts(profileId: String): ProfileCounts {
-        val postRows = supabase.select(
-            table = "posts",
-            queryParams = mapOf(
-                "select" to "id",
-                "user_id" to "eq.$profileId",
-                "deleted_at" to "is.null"
+    private suspend fun fetchProfileCounts(profileId: String): ProfileCounts = coroutineScope {
+        val postRowsDeferred = async {
+            supabase.select(
+                table = "posts",
+                queryParams = mapOf(
+                    "select" to "id",
+                    "user_id" to "eq.$profileId",
+                    "deleted_at" to "is.null"
+                )
             )
-        )
-        val followerRows = supabase.select(
-            table = "follows",
-            queryParams = mapOf("select" to "id", "following_id" to "eq.$profileId")
-        )
-        val followingRows = supabase.select(
-            table = "follows",
-            queryParams = mapOf("select" to "id", "follower_id" to "eq.$profileId")
-        )
-        return ProfileCounts(
-            posts = postRows.size,
-            followers = followerRows.size,
-            following = followingRows.size
+        }
+        val followerRowsDeferred = async {
+            supabase.select(
+                table = "follows",
+                queryParams = mapOf("select" to "id", "following_id" to "eq.$profileId")
+            )
+        }
+        val followingRowsDeferred = async {
+            supabase.select(
+                table = "follows",
+                queryParams = mapOf("select" to "id", "follower_id" to "eq.$profileId")
+            )
+        }
+        ProfileCounts(
+            posts = postRowsDeferred.await().size,
+            followers = followerRowsDeferred.await().size,
+            following = followingRowsDeferred.await().size
         )
     }
 }

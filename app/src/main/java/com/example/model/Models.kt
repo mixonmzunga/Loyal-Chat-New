@@ -64,6 +64,9 @@ data class ChatMessage(
     @DrawableRes val attachmentImageRes: Int? = null,
     val attachmentUrl: String? = null,
     val attachmentType: String? = null,
+    val attachmentName: String? = null,
+    val attachmentSizeBytes: Long? = null,
+    val stickerId: String? = null,
     val replyToMessageId: String? = null,
     val replyToText: String? = null,
     val isVoiceNote: Boolean = false,
@@ -74,6 +77,82 @@ data class ChatMessage(
     val isPending: Boolean = false,
     val rawCreatedAt: String? = null
 )
+
+data class ParsedAttachmentMeta(
+    val mimeType: String,
+    val fileName: String? = null,
+    val sizeBytes: Long? = null,
+    val durationLabel: String? = null,
+    val stickerId: String? = null,
+    val stickerPack: String? = null,
+    val stickerLabel: String? = null
+)
+
+object ChatAttachmentMeta {
+    fun encode(
+        mimeType: String,
+        fileName: String? = null,
+        sizeBytes: Long? = null,
+        durationLabel: String? = null,
+        stickerId: String? = null,
+        stickerPack: String? = null,
+        stickerLabel: String? = null
+    ): String {
+        val parts = mutableListOf(mimeType.substringBefore(';').trim().ifBlank { "application/octet-stream" })
+        fileName?.replace(";", "_")?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += "name=$it" }
+        if (sizeBytes != null && sizeBytes > 0L) parts += "size=$sizeBytes"
+        durationLabel?.replace(";", "")?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += "dur=$it" }
+        stickerId?.replace(";", "")?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += "id=$it" }
+        stickerPack?.replace(";", "")?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += "pack=$it" }
+        stickerLabel?.replace(";", "")?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += "label=$it" }
+        return parts.joinToString(";")
+    }
+
+    fun parse(raw: String?): ParsedAttachmentMeta {
+        if (raw.isNullOrBlank()) return ParsedAttachmentMeta(mimeType = "")
+        val segments = raw.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        val mime = segments.firstOrNull().orEmpty().lowercase()
+        var fileName: String? = null
+        var sizeBytes: Long? = null
+        var durationLabel: String? = null
+        var stickerId: String? = null
+        var stickerPack: String? = null
+        var stickerLabel: String? = null
+        segments.drop(1).forEach { seg ->
+            val eq = seg.indexOf('=')
+            if (eq > 0) {
+                val key = seg.substring(0, eq).trim().lowercase()
+                val value = seg.substring(eq + 1).trim()
+                when (key) {
+                    "name" -> fileName = value
+                    "size" -> sizeBytes = value.toLongOrNull()
+                    "dur" -> durationLabel = value
+                    "id" -> stickerId = value
+                    "pack" -> stickerPack = value
+                    "label" -> stickerLabel = value
+                }
+            }
+        }
+        return ParsedAttachmentMeta(
+            mimeType = mime,
+            fileName = fileName,
+            sizeBytes = sizeBytes,
+            durationLabel = durationLabel,
+            stickerId = stickerId,
+            stickerPack = stickerPack,
+            stickerLabel = stickerLabel
+        )
+    }
+
+    fun formatFileSize(bytes: Long?): String {
+        if (bytes == null || bytes <= 0L) return ""
+        return when {
+            bytes < 1024L -> "$bytes B"
+            bytes < 1024L * 1024L -> "${(bytes / 1024.0).let { if (it < 10) String.format(java.util.Locale.US, "%.1f", it) else it.toInt().toString() }} KB"
+            else -> "${String.format(java.util.Locale.US, "%.1f", bytes / (1024.0 * 1024.0))} MB"
+        }
+    }
+}
 
 data class ChatConversation(
     val id: String,
