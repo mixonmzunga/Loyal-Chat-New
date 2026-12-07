@@ -912,6 +912,10 @@ class LoyalChatBackend(
     val uploadService = UploadService(appContext.applicationContext, supabaseClient)
     val settingsService = SettingsService(supabaseClient, profileService, authService)
     val localAppearanceStore = LocalAppearanceStore(appContext.applicationContext)
+    val localAdminCredentialStore = LocalAdminCredentialStore(appContext.applicationContext)
+    val localAdminStateStore = LocalAdminStateStore(appContext.applicationContext)
+    val superAdminService = SuperAdminService(supabaseClient)
+    val pushService = PushNotificationService(appContext.applicationContext, supabaseClient, authService)
 
     fun currentSession(): AuthUserSession? = authService.currentSession.value
 }

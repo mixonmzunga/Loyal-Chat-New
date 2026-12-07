@@ -13,8 +13,16 @@ import com.example.R
 import com.example.backend.BackendException
 import com.example.backend.firebase.AuthUserSession
 import com.example.backend.firebase.OtpStatus
+import com.example.backend.services.AdminAppSettings
+import com.example.backend.services.AdminAuthMode
+import com.example.backend.services.AdminDashboardSnapshot
+import com.example.backend.services.AdminGroupRecord
+import com.example.backend.services.AdminOverviewStats
+import com.example.backend.services.AdminUserRecord
+import com.example.backend.services.LocalAdminState
 import com.example.backend.services.LoyalChatBackend
 import com.example.backend.services.SearchResultsBundle
+import com.example.backend.services.SuperAdminService
 import com.example.backend.services.SupabaseRowMapper
 import com.example.backend.services.UploadService
 import com.example.backend.supabase.RealtimeBroadcastSession
@@ -24,6 +32,7 @@ import com.example.backend.validation.ValidationResult
 import com.example.calls.CallAudioController
 import com.example.calls.CallLiveMediaEngine
 import com.example.config.BackendConfig
+import com.example.model.AppNotification
 import com.example.model.AppearancePreferences
 import com.example.model.CallDirection
 import com.example.model.CallFilter
@@ -36,6 +45,7 @@ import com.example.model.CountryCode
 import com.example.model.MediaItem
 import com.example.model.NewsCategoryTab
 import com.example.model.NotificationPreferences
+import com.example.model.NotificationType
 import com.example.model.PostVisualType
 import com.example.model.PrivacyPreferences
 import com.example.model.UserProfile
@@ -54,6 +64,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import com.example.notifications.IncomingCallPayload
+import com.example.notifications.LoyalChatFirebaseMessagingService
+import com.example.notifications.LoyalChatNotificationManager
+import com.example.notifications.NotificationPrefsCache
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -82,8 +96,25 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
     private var activeCallEventsJob: Job? = null
     private var activeCallTimerJob: Job? = null
     private var ringTimeoutJob: Job? = null
+    private val loggedMissedCallIds = mutableSetOf<String>()
+    private var adminLockoutJob: Job? = null
+    private var presenceSession: RealtimeBroadcastSession? = null
+    private var presenceHeartbeatJob: Job? = null
+    private var activeTypingSession: RealtimeBroadcastSession? = null
+    private var activeTypingJob: Job? = null
+    private var typingStopJob: Job? = null
+    private var lastTypingSentMs: Long = 0L
+    private var lastTypingConvId: String? = null
+    private val typingExpiryJobs = mutableMapOf<String, Job>()
 
     init {
+        LoyalChatNotificationManager.ensureChannels(application.applicationContext)
+        LoyalChatFirebaseMessagingService.onTokenRefreshedCallback = { newToken ->
+            val uid = _uiState.value.currentUser.id
+            if (uid.isNotBlank()) {
+                viewModelScope.launch { backend.pushService.registerDeviceToken(uid, newToken) }
+            }
+        }
         viewModelScope.launch {
             backend.localAppearanceStore.preferencesFlow.collectLatest { prefs ->
                 _uiState.update { it.copy(appearancePrefs = prefs) }
@@ -104,12 +135,27 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
                 onAuthSessionChanged(session)
             }
         }
+        viewModelScope.launch {
+            val savedLocal = runCatching { backend.localAdminStateStore.load() }.getOrNull()
+            if (savedLocal != null) {
+                _uiState.update { state ->
+                    state.copy(
+                        superAdmin = state.superAdmin.copy(
+                            appSettings = savedLocal.appSettings,
+                            auditLogs = savedLocal.auditLogs
+                        )
+                    )
+                }
+            }
+        }
         backend.authService.restoreSession()
     }
 
     private suspend fun onAuthSessionChanged(session: AuthUserSession?) {
         if (session == null) {
             stopAllRealtime()
+            adminLockoutJob?.cancel()
+            adminLockoutJob = null
             hydratedUid = null
             _uiState.update { prev ->
                 LoyalChatUiState(
@@ -160,11 +206,12 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
             val existing = backend.profileService.getMyProfile(session.firebaseUid)
             val fullNameCandidate = _uiState.value.verificationState.fullNameForSignUp
                 .ifBlank { _uiState.value.authFullName }
+                .ifBlank { session.displayName }
                 .trim()
 
             val myProfile = existing ?: if (fullNameCandidate.length >= 2) {
                 backend.profileService.ensureMyProfile(
-                    phoneNumber = session.phoneNumber,
+                    phoneNumber = session.contactIdentifier,
                     fullName = fullNameCandidate
                 )
             } else {
@@ -193,11 +240,14 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
             viewModelScope.launch { refreshAllData(myProfile.id) }
             startGlobalRealtime(myProfile.id)
             viewModelScope.launch { runCatching { backend.profileService.setOnlineStatus(myProfile.id, true) } }
+            viewModelScope.launch { backend.pushService.registerDeviceToken(myProfile.id) }
         } catch (t: Throwable) {
             val msg = userFacingMessage(t)
             _uiState.update {
                 it.copy(
                     isLoadingInitial = false,
+                    isAuthBusy = false,
+                    authErrorMessage = msg,
                     screenError = msg,
                     statusBannerMessage = msg,
                     verificationState = it.verificationState.copy(
@@ -219,8 +269,30 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { loadAuthenticatedWorkspace(session) }
     }
 
-    private suspend fun refreshAllData(profileId: String) = coroutineScope {
-        _uiState.update { it.copy(isLoadingInitial = true, screenError = null) }
+    fun refreshWorkspace() {
+        val profileId = _uiState.value.currentUser.id
+        if (profileId.isBlank()) {
+            retryInitialSync()
+            return
+        }
+        if (_uiState.value.isRefreshing) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true, screenError = null) }
+            try {
+                refreshAllData(profileId, showInitialLoader = false)
+            } finally {
+                _uiState.update { it.copy(isRefreshing = false) }
+            }
+        }
+    }
+
+    private suspend fun refreshAllData(
+        profileId: String,
+        showInitialLoader: Boolean = true
+    ) = coroutineScope {
+        if (showInitialLoader) {
+            _uiState.update { it.copy(isLoadingInitial = true, screenError = null) }
+        }
         val profilesDef = async { runCatching { backend.profileService.fetchPublicProfiles(profileId) } }
         val convsDef = async { runCatching { backend.chatService.fetchMyConversations(profileId) } }
         val postsDef = async {
@@ -259,10 +331,14 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
         settings?.appearance?.let { remoteAppearance ->
             viewModelScope.launch { backend.localAppearanceStore.save(remoteAppearance) }
         }
+        settings?.notifications?.let { remoteNotifPrefs ->
+            NotificationPrefsCache.savePrefs(getApplication(), remoteNotifPrefs)
+        }
 
         _uiState.update { state ->
             state.copy(
                 isLoadingInitial = false,
+                isRefreshing = false,
                 users = profilesRes.getOrDefault(state.users),
                 conversations = convs,
                 selectedDesktopConversationId = state.selectedDesktopConversationId
@@ -287,6 +363,9 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.value.selectedDesktopConversationId.takeIf { it.isNotBlank() }?.let { cid ->
             loadConversationMessages(cid, reset = true)
         }
+
+        // Pre-check Super Admin access so Settings accurately fades/locks restricted accounts
+        initSuperAdminGate()
     }
 
     // --- Auth & Verification ---
@@ -295,8 +374,127 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
     fun showBanner(message: String) = _uiState.update { it.copy(statusBannerMessage = message) }
     fun consumeAuthNavigation() = _uiState.update { it.copy(authNavTarget = AuthNavigationTarget.NONE) }
     fun selectCountry(country: CountryCode) = _uiState.update { it.copy(selectedCountry = country) }
-    fun updateAuthFullName(name: String) = _uiState.update { it.copy(authFullName = name) }
+    fun updateAuthFullName(name: String) = _uiState.update {
+        it.copy(authFullName = name, authErrorMessage = null)
+    }
+    fun updateAuthEmail(email: String) = _uiState.update {
+        it.copy(authEmail = email, authErrorMessage = null, authInfoMessage = null)
+    }
+    fun updateAuthPassword(password: String) = _uiState.update {
+        it.copy(authPassword = password, authErrorMessage = null)
+    }
     fun updateAuthPhone(phone: String) = _uiState.update { it.copy(authPhoneNumber = phone) }
+    fun clearAuthMessages() = _uiState.update {
+        it.copy(authErrorMessage = null, authInfoMessage = null)
+    }
+
+    fun signInWithEmail() {
+        val state = _uiState.value
+        if (state.isAuthBusy) return
+        val emailCheck = InputValidators.validateEmail(state.authEmail)
+        if (emailCheck is ValidationResult.Invalid) {
+            _uiState.update { it.copy(authErrorMessage = emailCheck.message) }
+            return
+        }
+        val passCheck = InputValidators.validatePassword(state.authPassword, isSignUp = false)
+        if (passCheck is ValidationResult.Invalid) {
+            _uiState.update { it.copy(authErrorMessage = passCheck.message) }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAuthBusy = true, authErrorMessage = null, authInfoMessage = null) }
+            val result = backend.authService.signInWithEmail(
+                email = (emailCheck as ValidationResult.Valid).value,
+                password = (passCheck as ValidationResult.Valid).value
+            )
+            result.onSuccess {
+                _uiState.update { it.copy(isAuthBusy = false, authPassword = "") }
+            }.onFailure { err ->
+                val msg = userFacingMessage(err)
+                _uiState.update { it.copy(isAuthBusy = false, authErrorMessage = msg) }
+            }
+        }
+    }
+
+    fun signUpWithEmail() {
+        val state = _uiState.value
+        if (state.isAuthBusy) return
+        if (!state.superAdmin.appSettings.allowRegistrations) {
+            _uiState.update {
+                it.copy(authErrorMessage = "New registrations are currently paused by the administrator.")
+            }
+            return
+        }
+        val nameCheck = InputValidators.validateFullName(state.authFullName)
+        if (nameCheck is ValidationResult.Invalid) {
+            _uiState.update { it.copy(authErrorMessage = nameCheck.message) }
+            return
+        }
+        val emailCheck = InputValidators.validateEmail(state.authEmail)
+        if (emailCheck is ValidationResult.Invalid) {
+            _uiState.update { it.copy(authErrorMessage = emailCheck.message) }
+            return
+        }
+        val passCheck = InputValidators.validatePassword(state.authPassword, isSignUp = true)
+        if (passCheck is ValidationResult.Invalid) {
+            _uiState.update { it.copy(authErrorMessage = passCheck.message) }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAuthBusy = true, authErrorMessage = null, authInfoMessage = null) }
+            val result = backend.authService.signUpWithEmail(
+                fullName = (nameCheck as ValidationResult.Valid).value,
+                email = (emailCheck as ValidationResult.Valid).value,
+                password = (passCheck as ValidationResult.Valid).value
+            )
+            result.onSuccess {
+                _uiState.update { it.copy(isAuthBusy = false, authPassword = "") }
+            }.onFailure { err ->
+                val msg = userFacingMessage(err)
+                _uiState.update { it.copy(isAuthBusy = false, authErrorMessage = msg) }
+            }
+        }
+    }
+
+    fun sendPasswordResetEmail(rawEmail: String = _uiState.value.authEmail) {
+        if (_uiState.value.isAuthBusy) return
+        val emailCheck = InputValidators.validateEmail(rawEmail)
+        if (emailCheck is ValidationResult.Invalid) {
+            _uiState.update { it.copy(authErrorMessage = emailCheck.message) }
+            return
+        }
+        val cleanEmail = (emailCheck as ValidationResult.Valid).value
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAuthBusy = true, authErrorMessage = null, authInfoMessage = null) }
+            val result = backend.authService.sendPasswordReset(cleanEmail)
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authInfoMessage = "If an account exists for $cleanEmail, a password reset link has been sent."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isAuthBusy = false, authErrorMessage = userFacingMessage(err)) }
+            }
+        }
+    }
+
+    fun signInWithGoogle(activity: Activity) {
+        if (_uiState.value.isAuthBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAuthBusy = true, authErrorMessage = null, authInfoMessage = null) }
+            val result = backend.authService.signInWithGoogle(activity)
+            result.onSuccess {
+                _uiState.update { it.copy(isAuthBusy = false, authPassword = "") }
+            }.onFailure { err ->
+                val msg = userFacingMessage(err)
+                _uiState.update { it.copy(isAuthBusy = false, authErrorMessage = msg) }
+            }
+        }
+    }
 
     fun previewE164Phone(): String {
         val state = _uiState.value
@@ -386,7 +584,7 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
                 if (userRes is ValidationResult.Invalid) throw BackendException.ValidationException(userRes.message)
 
                 val ensured = backend.profileService.ensureMyProfile(
-                    phoneNumber = session.phoneNumber,
+                    phoneNumber = session.contactIdentifier,
                     fullName = (nameRes as ValidationResult.Valid).value,
                     username = (userRes as ValidationResult.Valid).value,
                     location = location.trim().ifBlank { "Malawi" }
@@ -632,6 +830,9 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
             trimmed.isEmpty() && (attachmentUri != null || hasLocalMediaFile) -> "Shared an attachment"
             else -> trimmed
         }
+        if (me.id.isNotBlank()) {
+            notifyTyping(conversationId, false)
+        }
         val msgType = when {
             sticker != null -> "image"
             hasVoiceFile -> "voice_note"
@@ -835,6 +1036,34 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
                             } else c
                         }
                     )
+                }
+
+                // Dispatch high-priority FCM background push for recipients whose app is closed/backgrounded
+                val targetConv = _uiState.value.conversations.find { it.id == conversationId }
+                val recipientIds = targetConv?.participantIds
+                    ?.filter { it != me.id && isValidUuid(it) }
+                    ?.ifEmpty { listOfNotNull(targetConv.primaryUserId?.takeIf { it != me.id && isValidUuid(it) }) }
+                    .orEmpty()
+                if (recipientIds.isNotEmpty()) {
+                    val pushPreview = when {
+                        sticker != null -> "Sent a sticker"
+                        hasVoiceFile -> "Voice message ($durLabel)"
+                        finalMsgType == "image" -> if (trimmed.isNotEmpty()) "Photo: $trimmed" else "Sent a photo"
+                        finalMsgType == "video" -> if (trimmed.isNotEmpty()) "Video: $trimmed" else "Sent a video"
+                        finalMsgType == "file" -> "Sent a file: $finalContent"
+                        else -> finalContent
+                    }
+                    viewModelScope.launch {
+                        backend.pushService.dispatchMessagePush(
+                            recipientIds = recipientIds,
+                            conversationId = conversationId,
+                            messageId = saved.id,
+                            senderName = me.fullName.ifBlank { me.username.ifBlank { "LoyalChat User" } },
+                            previewText = pushPreview,
+                            isGroup = targetConv?.isGroup == true,
+                            groupTitle = targetConv?.title?.takeIf { targetConv.isGroup }
+                        )
+                    }
                 }
             } catch (t: Throwable) {
                 _uiState.update { state ->
@@ -1315,7 +1544,8 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
         contactId: String,
         contactName: String,
         callType: CallType,
-        participantIds: List<String> = emptyList()
+        participantIds: List<String> = emptyList(),
+        conversationId: String? = null
     ) {
         val me = _uiState.value.currentUser
         if (me.id.isBlank()) {
@@ -1349,6 +1579,7 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
                     contactId = primaryRecipientId,
                     contactName = contactName,
                     participantIds = recipients,
+                    conversationId = conversationId,
                     contactAvatarUrl = contactAvatar,
                     callType = callType,
                     isIncoming = false,
@@ -1388,6 +1619,18 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                 }
+                // Also send high-priority FCM push so recipient's phone rings even if closed or locked
+                launch {
+                    backend.pushService.dispatchCallInvitePush(
+                        recipientIds = recipients,
+                        callId = callId,
+                        roomTopic = roomTopic,
+                        callerId = me.id,
+                        callerName = me.fullName.ifBlank { me.username.ifBlank { "LoyalChat Contact" } },
+                        callerAvatarUrl = me.avatarUrl,
+                        callType = callType
+                    )
+                }
             } else {
                 _uiState.update { s ->
                     val cur = s.activeCall ?: return@update s
@@ -1405,6 +1648,9 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
             val cur = _uiState.value.activeCall
             if (cur != null && cur.callId == callId && cur.connectedAtMillis == null) {
                 activeCallRoomSession?.send("call_end", mapOf("reason" to "timeout", "senderId" to me.id))
+                if (cur.participantIds.isNotEmpty()) {
+                    launch { backend.pushService.dispatchCallCancelPush(cur.participantIds, cur.callId) }
+                }
                 finalizeCallRecord(cur, status = "missed", durationSec = 0)
                 tearDownCallMediaAndRoom()
                 _uiState.update { it.copy(activeCall = null, statusBannerMessage = "No answer from ${cur.contactName}") }
@@ -1499,6 +1745,15 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
                                 _uiState.value.currentUser.id.takeIf { it.isNotBlank() }?.let { myId ->
                                     runCatching { backend.discoveryService.fetchCallHistory(myId) }
                                         .onSuccess { list -> _uiState.update { it.copy(callHistory = list) } }
+                                    if (finalStatus == "missed") {
+                                        delay(900L)
+                                        runCatching { backend.chatService.fetchMyConversations(myId) }
+                                            .onSuccess { convs -> _uiState.update { it.copy(conversations = convs) } }
+                                        val openConvId = activeChatIdSubscribed
+                                        if (!openConvId.isNullOrBlank()) {
+                                            loadConversationMessages(openConvId, reset = true)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1553,6 +1808,7 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
         val myId = _uiState.value.currentUser.id
         ringTimeoutJob?.cancel()
         callAudioController.stopTones()
+        LoyalChatNotificationManager.dismissIncomingCallNotification(getApplication(), cur.callId)
         callAudioController.configureAudioRouting(speakerOn = cur.isSpeakerOn, isMuted = cur.isMuted)
 
         val nowMs = System.currentTimeMillis()
@@ -1641,6 +1897,14 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
         val signalEvent = if (cur.isIncoming && cur.connectedAtMillis == null) "call_decline" else "call_end"
         activeCallRoomSession?.send(signalEvent, mapOf("senderId" to myId, "callId" to cur.callId))
 
+        if (!cur.isIncoming && cur.connectedAtMillis == null && cur.participantIds.isNotEmpty()) {
+            val cancelTargets = cur.participantIds
+            val cancelCallId = cur.callId
+            viewModelScope.launch {
+                backend.pushService.dispatchCallCancelPush(cancelTargets, cancelCallId)
+            }
+        }
+
         if (!cur.isIncoming) {
             val durSec = cur.connectedAtMillis?.let { ((System.currentTimeMillis() - it) / 1000L).toInt().coerceAtLeast(1) } ?: 0
             val status = if (cur.connectedAtMillis != null) "completed" else "missed"
@@ -1649,6 +1913,72 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
 
         tearDownCallMediaAndRoom()
         _uiState.update { it.copy(activeCall = null) }
+    }
+
+    fun handleIncomingCallFromNotification(payload: IncomingCallPayload, autoAccept: Boolean) {
+        val existing = _uiState.value.activeCall
+        if (existing != null && existing.callId == payload.callId) {
+            if (autoAccept && existing.isIncoming) {
+                acceptIncomingCall()
+            }
+            return
+        }
+        val profileId = _uiState.value.currentUser.id
+        tearDownCallMediaAndRoom()
+        callAudioController.configureAudioRouting(speakerOn = payload.callType == CallType.VIDEO, isMuted = false)
+        if (!autoAccept) {
+            callAudioController.startRingbackTone(isIncoming = true)
+        }
+        _uiState.update { s ->
+            s.copy(
+                activeCall = ActiveCallUiState(
+                    callId = payload.callId,
+                    roomTopic = payload.roomTopic,
+                    contactId = payload.callerId,
+                    contactName = payload.callerName,
+                    participantIds = listOf(payload.callerId).filter { it.isNotBlank() },
+                    contactAvatarUrl = payload.callerAvatarUrl,
+                    callType = payload.callType,
+                    isIncoming = true,
+                    connectionState = CallConnectionState.RINGING,
+                    statusText = if (payload.callType == CallType.VIDEO) "Incoming video call" else "Incoming voice call",
+                    isSpeakerOn = payload.callType == CallType.VIDEO,
+                    isCameraOn = payload.callType == CallType.VIDEO
+                )
+            )
+        }
+        openAndListenCallRoom(roomTopic = payload.roomTopic, callId = payload.callId)
+        if (autoAccept) {
+            acceptIncomingCall()
+        } else if (profileId.isNotBlank()) {
+            viewModelScope.launch {
+                val joined = withTimeoutOrNull(3_000L) {
+                    activeCallRoomSession?.isJoined?.first { it }
+                } == true
+                if (joined) {
+                    activeCallRoomSession?.send("call_ringing", mapOf("senderId" to profileId, "callId" to payload.callId))
+                }
+            }
+        }
+    }
+
+    fun declineIncomingCallFromNotification(callId: String, roomTopic: String) {
+        LoyalChatNotificationManager.dismissIncomingCallNotification(getApplication(), callId)
+        val cur = _uiState.value.activeCall
+        if (cur != null && cur.callId == callId) {
+            endCall()
+            return
+        }
+        val myId = _uiState.value.currentUser.id
+        if (roomTopic.isNotBlank() && myId.isNotBlank()) {
+            val tempRoom = backend.realtimeClient.openBroadcastSession(roomTopic)
+            viewModelScope.launch {
+                withTimeoutOrNull(3_000L) { tempRoom.isJoined.first { it } }
+                tempRoom.send("call_decline", mapOf("senderId" to myId, "callId" to callId))
+                delay(250L)
+                tempRoom.close()
+            }
+        }
     }
 
     private fun finalizeCallRecord(call: ActiveCallUiState, status: String, durationSec: Int) {
@@ -1691,6 +2021,84 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+        if (!call.isIncoming && (status == "missed" || status == "declined")) {
+            postMissedCallToChat(call, status)
+        }
+    }
+
+    private fun postMissedCallToChat(call: ActiveCallUiState, status: String) {
+        val callKey = call.callId.ifBlank { "${call.contactId}_${System.currentTimeMillis() / 1000L}" }
+        if (!loggedMissedCallIds.add(callKey)) return
+
+        val me = _uiState.value.currentUser
+        if (me.id.isBlank()) return
+
+        val labelType = if (call.callType == CallType.VIDEO) "video call" else "voice call"
+        val messageText = if (status == "declined") "Declined $labelType" else "Missed $labelType"
+        val encodedMeta = ChatAttachmentMeta.encodeCallEvent(call.callType, status)
+
+        viewModelScope.launch {
+            val existingConv = _uiState.value.conversations.firstOrNull { conv ->
+                when {
+                    !call.conversationId.isNullOrBlank() -> conv.id == call.conversationId
+                    call.participantIds.size > 1 -> conv.isGroup && call.participantIds.all { it in conv.participantIds }
+                    else -> !conv.isGroup && (conv.primaryUserId == call.contactId || call.contactId in conv.participantIds)
+                }
+            }
+            val targetConvId = existingConv?.id
+                ?: call.conversationId?.takeIf { isValidUuid(it) }
+                ?: call.contactId.takeIf { isValidUuid(it) }?.let { recipientId ->
+                    runCatching { backend.chatService.startOrOpenDirectChat(recipientId) }.getOrNull()
+                }
+                ?: return@launch
+
+            if (!isValidUuid(targetConvId)) return@launch
+
+            runCatching {
+                backend.chatService.sendMessage(
+                    conversationId = targetConvId,
+                    senderId = me.id,
+                    senderProfile = me,
+                    text = messageText,
+                    messageType = "text",
+                    attachmentMimeType = encodedMeta
+                )
+            }.onSuccess { savedMsg ->
+                _uiState.update { s ->
+                    val existingList = s.messagesByConversation[targetConvId].orEmpty()
+                    val alreadyPresent = existingList.any { it.id == savedMsg.id }
+                    val updatedList = if (alreadyPresent) existingList else existingList + savedMsg
+                    val updatedConvs = s.conversations.map { conv ->
+                        if (conv.id == targetConvId) {
+                            conv.copy(lastMessage = messageText, timestamp = "Just now")
+                        } else conv
+                    }
+                    s.copy(
+                        messagesByConversation = s.messagesByConversation + (targetConvId to updatedList),
+                        conversations = updatedConvs
+                    )
+                }
+                if (existingConv == null) {
+                    runCatching { backend.chatService.fetchMyConversations(me.id) }
+                        .onSuccess { convs -> _uiState.update { it.copy(conversations = convs) } }
+                }
+                val pushTargets = call.participantIds.filter { it != me.id && isValidUuid(it) }
+                    .ifEmpty { listOf(call.contactId).filter { it != me.id && isValidUuid(it) } }
+                if (pushTargets.isNotEmpty()) {
+                    runCatching {
+                        backend.pushService.dispatchMessagePush(
+                            recipientIds = pushTargets,
+                            conversationId = targetConvId,
+                            messageId = savedMsg.id,
+                            senderName = me.fullName.ifBlank { me.username.ifBlank { "LoyalChat Contact" } },
+                            previewText = messageText,
+                            isGroup = existingConv?.isGroup == true,
+                            groupTitle = existingConv?.takeIf { it.isGroup }?.title
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun tearDownCallMediaAndRoom() {
@@ -1702,6 +2110,7 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
         activeCallEventsJob = null
         callMediaEngine.stop()
         callAudioController.reset()
+        LoyalChatNotificationManager.dismissIncomingCallNotification(getApplication())
         activeCallRoomSession?.close()
         activeCallRoomSession = null
         _remoteCallVideoFrame.value = null
@@ -1725,12 +2134,21 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
                     offset = 0
                 )
             }.onSuccess { posts ->
+                val localAdmin = runCatching { backend.localAdminStateStore.load() }.getOrNull()
+                val filteredPosts = if (localAdmin != null) {
+                    posts.filterNot { it.id in localAdmin.deletedPostIds }.map { p ->
+                        val trend = localAdmin.trendingOverrides[p.id]
+                        if (trend != null) p.copy(isTrending = trend) else p
+                    }
+                } else {
+                    posts
+                }
                 _uiState.update {
                     it.copy(
                         isRefreshingFeed = false,
-                        newsPosts = posts,
+                        newsPosts = filteredPosts,
                         hasMoreFeedPosts = posts.size >= 20,
-                        trendingTopics = backend.discoveryService.buildTrendingTopics(posts)
+                        trendingTopics = backend.discoveryService.buildTrendingTopics(filteredPosts)
                     )
                 }
             }.onFailure { err ->
@@ -2363,6 +2781,7 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateNotificationPrefs(prefs: NotificationPreferences) {
+        NotificationPrefsCache.savePrefs(getApplication(), prefs)
         val myId = _uiState.value.currentUser.id.takeIf { it.isNotBlank() } ?: return
         _uiState.update { it.copy(notificationPrefs = prefs) }
         viewModelScope.launch {
@@ -2384,12 +2803,192 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun signOut() {
         val myId = _uiState.value.currentUser.id
+        if (myId.isNotBlank()) {
+            presenceSession?.send(
+                "presence_update",
+                mapOf("userId" to myId, "isOnline" to false)
+            )
+        }
+        _uiState.update { it.copy(superAdmin = SuperAdminUiState()) }
         stopAllRealtime()
         viewModelScope.launch {
             if (myId.isNotBlank()) {
+                runCatching { backend.pushService.unregisterDeviceToken(myId) }
                 runCatching { backend.profileService.setOnlineStatus(myId, false) }
             }
             backend.authService.signOut()
+        }
+    }
+
+    fun onAppForegrounded() {
+        val myId = _uiState.value.currentUser.id.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            runCatching { backend.pushService.registerDeviceToken(myId) }
+            runCatching { backend.profileService.setOnlineStatus(myId, true) }
+            presenceSession?.send(
+                "presence_update",
+                mapOf(
+                    "userId" to myId,
+                    "isOnline" to true,
+                    "fullName" to _uiState.value.currentUser.fullName
+                )
+            )
+            // Refresh peers' live online status right on resume
+            runCatching { backend.profileService.fetchPublicProfiles(myId) }
+                .onSuccess { freshUsers -> syncUsersPresenceIntoState(freshUsers) }
+        }
+    }
+
+    fun testClosedAppPush(onResult: (ok: Boolean, message: String) -> Unit) {
+        val me = _uiState.value.currentUser
+        viewModelScope.launch {
+            val res = backend.pushService.sendSelfBackgroundPushTest(
+                profileId = me.id,
+                displayName = me.fullName.ifBlank { me.username.ifBlank { "you" } }
+            )
+            onResult(res.ok, res.message)
+        }
+    }
+
+    fun onAppBackgrounded() {
+        val myId = _uiState.value.currentUser.id.takeIf { it.isNotBlank() } ?: return
+        lastTypingConvId?.let { notifyTyping(it, false) }
+        presenceSession?.send(
+            "presence_update",
+            mapOf("userId" to myId, "isOnline" to false)
+        )
+        viewModelScope.launch {
+            runCatching { backend.profileService.setOnlineStatus(myId, false) }
+        }
+    }
+
+    fun notifyTyping(conversationId: String, isTyping: Boolean) {
+        val me = _uiState.value.currentUser
+        if (me.id.isBlank() || conversationId.isBlank()) return
+        val senderName = me.fullName.ifBlank { me.username.ifBlank { "Someone" } }
+
+        if (!isTyping) {
+            typingStopJob?.cancel()
+            typingStopJob = null
+            if (lastTypingConvId == conversationId) {
+                lastTypingConvId = null
+                lastTypingSentMs = 0L
+                val payload = mapOf(
+                    "conversationId" to conversationId,
+                    "senderId" to me.id,
+                    "senderName" to senderName,
+                    "isTyping" to false
+                )
+                activeTypingSession?.send("typing", payload)
+                presenceSession?.send("typing", payload)
+            }
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        if (lastTypingConvId != conversationId || now - lastTypingSentMs >= 1_800L) {
+            lastTypingConvId = conversationId
+            lastTypingSentMs = now
+            val payload = mapOf(
+                "conversationId" to conversationId,
+                "senderId" to me.id,
+                "senderName" to senderName,
+                "isTyping" to true
+            )
+            activeTypingSession?.send("typing", payload)
+            presenceSession?.send("typing", payload)
+        }
+
+        typingStopJob?.cancel()
+        typingStopJob = viewModelScope.launch {
+            delay(3_200L)
+            notifyTyping(conversationId, false)
+        }
+    }
+
+    private fun handleIncomingTypingEvent(
+        myId: String,
+        conversationId: String,
+        senderId: String,
+        senderName: String,
+        isTyping: Boolean
+    ) {
+        if (senderId == myId || conversationId.isBlank() || senderId.isBlank()) return
+        val key = "$conversationId:$senderId"
+        typingExpiryJobs.remove(key)?.cancel()
+
+        val displayName = senderName.ifBlank {
+            _uiState.value.users.find { it.id == senderId }?.fullName ?: "Someone"
+        }
+
+        if (isTyping) {
+            // If someone is actively typing, they are definitely online right now
+            applyRemotePresence(senderId, isOnline = true)
+            _uiState.update { state ->
+                val cur = state.typingUsersByConversation[conversationId].orEmpty()
+                if (displayName in cur) state
+                else state.copy(
+                    typingUsersByConversation = state.typingUsersByConversation + (conversationId to (cur + displayName))
+                )
+            }
+            typingExpiryJobs[key] = viewModelScope.launch {
+                delay(4_500L)
+                _uiState.update { state ->
+                    val updated = state.typingUsersByConversation[conversationId].orEmpty().filterNot { it == displayName }
+                    val nextMap = if (updated.isEmpty()) {
+                        state.typingUsersByConversation - conversationId
+                    } else {
+                        state.typingUsersByConversation + (conversationId to updated)
+                    }
+                    state.copy(typingUsersByConversation = nextMap)
+                }
+                typingExpiryJobs.remove(key)
+            }
+        } else {
+            _uiState.update { state ->
+                val updated = state.typingUsersByConversation[conversationId].orEmpty().filterNot { it == displayName }
+                val nextMap = if (updated.isEmpty()) {
+                    state.typingUsersByConversation - conversationId
+                } else {
+                    state.typingUsersByConversation + (conversationId to updated)
+                }
+                state.copy(typingUsersByConversation = nextMap)
+            }
+        }
+    }
+
+    private fun applyRemotePresence(userId: String, isOnline: Boolean) {
+        if (userId.isBlank() || userId == _uiState.value.currentUser.id) return
+        val statusLabel = if (isOnline) "Online" else "Last seen just now"
+        _uiState.update { state ->
+            state.copy(
+                users = state.users.map { u ->
+                    if (u.id == userId) u.copy(isOnline = isOnline, lastSeen = statusLabel) else u
+                },
+                conversations = state.conversations.map { conv ->
+                    if (!conv.isGroup && conv.primaryUserId == userId) {
+                        conv.copy(isOnline = isOnline, subtitle = statusLabel)
+                    } else conv
+                }
+            )
+        }
+    }
+
+    private fun syncUsersPresenceIntoState(freshUsers: List<UserProfile>) {
+        val byId = freshUsers.associateBy { it.id }
+        _uiState.update { state ->
+            state.copy(
+                users = freshUsers,
+                conversations = state.conversations.map { conv ->
+                    val peer = if (!conv.isGroup) conv.primaryUserId?.let(byId::get) else null
+                    if (peer != null) {
+                        conv.copy(
+                            isOnline = peer.isOnline,
+                            subtitle = if (peer.isOnline) "Online" else peer.lastSeen.ifBlank { "Offline" }
+                        )
+                    } else conv
+                }
+            )
         }
     }
 
@@ -2417,8 +3016,49 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
             }.collect { event ->
                 val convId = SupabaseRowMapper.asStr(event.record, "conversation_id")
                     ?: SupabaseRowMapper.asStr(event.record, "id")
+                val senderId = SupabaseRowMapper.asStr(event.record, "sender_id")
+                val msgId = SupabaseRowMapper.asStr(event.record, "id").orEmpty()
+                val msgBody = SupabaseRowMapper.asStr(event.record, "content").orEmpty()
+                val msgType = SupabaseRowMapper.asStr(event.record, "message_type").orEmpty()
+
+                val isIncomingMessage = event.table == "messages" &&
+                    event.eventType.equals("INSERT", ignoreCase = true) &&
+                    !senderId.isNullOrBlank() &&
+                    senderId != profileId &&
+                    senderId !in _uiState.value.blockedUserIds
+
                 runCatching { backend.chatService.fetchMyConversations(profileId) }
-                    .onSuccess { convs -> _uiState.update { it.copy(conversations = convs) } }
+                    .onSuccess { convs ->
+                        _uiState.update { it.copy(conversations = convs) }
+                        if (isIncomingMessage && convId != null) {
+                            val conv = convs.find { it.id == convId }
+                            val isMuted = conv?.isMuted == true
+                            val isViewingThisChat = LoyalChatNotificationManager.isAppInForeground &&
+                                convId == activeChatIdSubscribed
+                            if (!isMuted && !isViewingThisChat) {
+                                val senderName = _uiState.value.users.find { it.id == senderId }?.fullName
+                                    ?: conv?.title
+                                    ?: "New Message"
+                                val preview = when {
+                                    msgBody.isNotBlank() -> msgBody
+                                    msgType == "voice_note" -> "Voice message"
+                                    msgType == "image" -> "Sent a photo"
+                                    msgType == "video" -> "Sent a video"
+                                    msgType == "file" -> "Sent a file"
+                                    else -> "Sent you a message"
+                                }
+                                LoyalChatNotificationManager.showMessageNotification(
+                                    context = getApplication(),
+                                    conversationId = convId,
+                                    senderName = senderName,
+                                    messageText = preview,
+                                    dedupKey = if (msgId.isNotBlank()) "msg:$msgId" else "",
+                                    isGroup = conv?.isGroup == true,
+                                    groupTitle = conv?.title?.takeIf { conv.isGroup }
+                                )
+                            }
+                        }
+                    }
                 if (convId != null && convId == activeChatIdSubscribed) {
                     loadConversationMessages(convId, reset = true)
                 }
@@ -2429,9 +3069,24 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
             backend.discoveryService.subscribeNotifications(profileId) {
                 runCatching { backend.discoveryService.fetchNotifications(profileId) }
                     .onSuccess { list -> _uiState.update { it.copy(notifications = list) } }
-            }.collect {
+            }.collect { event ->
+                val previousIds = _uiState.value.notifications.map { it.id }.toSet()
                 runCatching { backend.discoveryService.fetchNotifications(profileId) }
-                    .onSuccess { list -> _uiState.update { it.copy(notifications = list) } }
+                    .onSuccess { list ->
+                        _uiState.update { it.copy(notifications = list) }
+                        if (event.eventType.equals("INSERT", ignoreCase = true)) {
+                            val newest = list.firstOrNull { !it.isRead && it.id !in previousIds }
+                            if (newest != null) {
+                                LoyalChatNotificationManager.showActivityNotification(
+                                    context = getApplication(),
+                                    notificationId = newest.id,
+                                    title = newest.actorName.ifBlank { "LoyalChat" },
+                                    body = newest.message,
+                                    postId = newest.targetPostId
+                                )
+                            }
+                        }
+                    }
             }
         }
 
@@ -2478,6 +3133,18 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
                 tearDownCallMediaAndRoom()
                 callAudioController.configureAudioRouting(speakerOn = true, isMuted = false)
                 callAudioController.startRingbackTone(isIncoming = true)
+                LoyalChatNotificationManager.showIncomingCallNotification(
+                    context = getApplication(),
+                    payload = IncomingCallPayload(
+                        callId = callId,
+                        roomTopic = roomTopic,
+                        callerId = callerId,
+                        callerName = callerName,
+                        callerAvatarUrl = callerAvatar,
+                        callType = type
+                    ),
+                    launchFullScreenImmediately = !LoyalChatNotificationManager.isAppInForeground
+                )
                 _uiState.update { s ->
                     s.copy(
                         activeCall = ActiveCallUiState(
@@ -2508,7 +3175,57 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        globalRealtimeJobs = listOf(chatsJob, notifJob, feedJob, callInboxJob)
+        val globalPresence = backend.realtimeClient.openBroadcastSession("realtime:loyalchat_presence")
+        presenceSession = globalPresence
+        val presenceJob = viewModelScope.launch {
+            launch {
+                val joined = withTimeoutOrNull(4_000L) { globalPresence.isJoined.first { it } } == true
+                if (joined) {
+                    globalPresence.send(
+                        "presence_update",
+                        mapOf(
+                            "userId" to profileId,
+                            "isOnline" to true,
+                            "fullName" to _uiState.value.currentUser.fullName
+                        )
+                    )
+                }
+            }
+            globalPresence.events.collect { evt ->
+                when (evt.event) {
+                    "presence_update" -> {
+                        val uid = evt.payload["userId"] as? String ?: return@collect
+                        val online = (evt.payload["isOnline"] as? Boolean) ?: true
+                        applyRemotePresence(uid, online)
+                    }
+                    "typing" -> {
+                        val cid = evt.payload["conversationId"] as? String ?: return@collect
+                        val sid = evt.payload["senderId"] as? String ?: return@collect
+                        val sname = (evt.payload["senderName"] as? String).orEmpty()
+                        val typing = (evt.payload["isTyping"] as? Boolean) ?: false
+                        handleIncomingTypingEvent(profileId, cid, sid, sname, typing)
+                    }
+                }
+            }
+        }
+
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = viewModelScope.launch {
+            while (true) {
+                delay(25_000L)
+                if (LoyalChatNotificationManager.isAppInForeground) {
+                    runCatching { backend.profileService.setOnlineStatus(profileId, true) }
+                    globalPresence.send(
+                        "presence_update",
+                        mapOf("userId" to profileId, "isOnline" to true)
+                    )
+                    runCatching { backend.profileService.fetchPublicProfiles(profileId) }
+                        .onSuccess { fresh -> syncUsersPresenceIntoState(fresh) }
+                }
+            }
+        }
+
+        globalRealtimeJobs = listOf(chatsJob, notifJob, feedJob, callInboxJob, presenceJob)
     }
 
     private fun scheduleDebouncedFeedRefresh() {
@@ -2522,7 +3239,25 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
     private fun subscribeActiveConversation(conversationId: String) {
         if (activeChatIdSubscribed == conversationId && activeChatRealtimeJob?.isActive == true) return
         activeChatRealtimeJob?.cancel()
+        activeTypingJob?.cancel()
+        activeTypingSession?.close()
+        activeTypingSession = null
         activeChatIdSubscribed = conversationId
+
+        val myId = _uiState.value.currentUser.id
+        val typingSession = backend.realtimeClient.openBroadcastSession("realtime:chat_typing:$conversationId")
+        activeTypingSession = typingSession
+        activeTypingJob = viewModelScope.launch {
+            typingSession.events.collect { evt ->
+                if (evt.event != "typing") return@collect
+                val cid = (evt.payload["conversationId"] as? String) ?: conversationId
+                val sid = evt.payload["senderId"] as? String ?: return@collect
+                val sname = (evt.payload["senderName"] as? String).orEmpty()
+                val typing = (evt.payload["isTyping"] as? Boolean) ?: false
+                handleIncomingTypingEvent(myId, cid, sid, sname, typing)
+            }
+        }
+
         activeChatRealtimeJob = viewModelScope.launch {
             backend.chatService.subscribeConversationEvents(conversationId) {
                 loadConversationMessages(conversationId, reset = true)
@@ -2535,20 +3270,1038 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
     private fun stopAllRealtime() {
         feedRefreshJob?.cancel()
         feedRefreshJob = null
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = null
+        typingStopJob?.cancel()
+        typingStopJob = null
+        typingExpiryJobs.values.forEach { it.cancel() }
+        typingExpiryJobs.clear()
+        lastTypingConvId = null
+        lastTypingSentMs = 0L
         globalRealtimeJobs.forEach { it.cancel() }
         globalRealtimeJobs = emptyList()
+        presenceSession?.close()
+        presenceSession = null
+        activeTypingJob?.cancel()
+        activeTypingJob = null
+        activeTypingSession?.close()
+        activeTypingSession = null
         callInboxSession?.close()
         callInboxSession = null
         tearDownCallMediaAndRoom()
         activeChatRealtimeJob?.cancel()
         activeChatRealtimeJob = null
         activeChatIdSubscribed = null
+        _uiState.update { it.copy(typingUsersByConversation = emptyMap()) }
     }
 
     override fun onCleared() {
         countdownJob?.cancel()
+        adminLockoutJob?.cancel()
         stopAllRealtime()
         super.onCleared()
+    }
+
+    // --- Super Admin Console ---
+
+    fun initSuperAdminGate() {
+        viewModelScope.launch {
+            val session = backend.currentSession()
+            val curUser = _uiState.value.currentUser
+            if (session == null || !_uiState.value.isAuthenticated) {
+                _uiState.update { state ->
+                    state.copy(
+                        superAdmin = SuperAdminUiState(
+                            authMode = AdminAuthMode.SIGN_IN_REQUIRED,
+                            isGateReady = true,
+                            hasAdminAccess = false,
+                            accessDeniedReason = "Sign in with the authorized administrator account to access this panel.",
+                            activeAccountLabel = ""
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val accountEmail = session.email.trim().lowercase()
+            val accountUid = session.firebaseUid.ifBlank { curUser.id }
+            val accountLabel = session.email.ifBlank {
+                curUser.username.takeIf { it.isNotBlank() } ?: curUser.fullName.ifBlank { "Signed-in account" }
+            }
+
+            val serverCheck = backend.superAdminService.verifyAccountAdminAccess(accountEmail)
+            val differentLocalOwner = backend.localAdminCredentialStore.hasDifferentOwner(accountUid, accountEmail)
+
+            if (!serverCheck.isAuthorized || differentLocalOwner) {
+                _uiState.update { state ->
+                    state.copy(
+                        superAdmin = SuperAdminUiState(
+                            authMode = AdminAuthMode.ACCESS_DENIED,
+                            isGateReady = true,
+                            hasAdminAccess = false,
+                            isUnlocked = false,
+                            claimedUsernameHint = "",
+                            activeAccountLabel = accountLabel,
+                            accessDeniedReason = serverCheck.reason
+                                ?: "Another account currently controls the Super Admin panel. You do not have access to these controls."
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            // Authorized owner: bind any legacy unclaimed-owner local vault to this account
+            backend.localAdminCredentialStore.bindOwnerIfMissing(accountUid, accountEmail)
+
+            val mode = backend.localAdminCredentialStore.configuredMode()
+            val hint = if (mode == AdminAuthMode.CLAIMED_LOCAL) {
+                backend.localAdminCredentialStore.getClaimedUsernameHint()
+            } else {
+                ""
+            }
+            _uiState.update { state ->
+                state.copy(
+                    superAdmin = state.superAdmin.copy(
+                        authMode = mode,
+                        hasAdminAccess = true,
+                        accessDeniedReason = null,
+                        activeAccountLabel = accountLabel,
+                        claimedUsernameHint = hint,
+                        isGateReady = true
+                    )
+                )
+            }
+            if (_uiState.value.superAdmin.isUnlocked) {
+                refreshSuperAdminDashboard()
+            }
+        }
+    }
+
+    fun claimSuperAdmin(username: String, password: String, confirmPassword: String) {
+        if (password != confirmPassword) {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(errorMessage = "Passwords do not match.", infoMessage = null))
+            }
+            return
+        }
+        val session = backend.currentSession()
+        if (session == null || !_uiState.value.isAuthenticated) {
+            _uiState.update {
+                it.copy(
+                    superAdmin = it.superAdmin.copy(
+                        authMode = AdminAuthMode.SIGN_IN_REQUIRED,
+                        hasAdminAccess = false,
+                        isUnlocked = false,
+                        errorMessage = "Sign in with the authorized administrator account first."
+                    )
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(isActionBusy = true, errorMessage = null, infoMessage = null))
+            }
+            val accountEmail = session.email.trim().lowercase()
+            val accountUid = session.firebaseUid.ifBlank { _uiState.value.currentUser.id }
+
+            // Re-verify server & local single-owner authorization before permitting claim
+            val serverCheck = backend.superAdminService.verifyAccountAdminAccess(accountEmail)
+            val differentLocalOwner = backend.localAdminCredentialStore.hasDifferentOwner(accountUid, accountEmail)
+            if (!serverCheck.isAuthorized || differentLocalOwner) {
+                _uiState.update {
+                    it.copy(
+                        superAdmin = SuperAdminUiState(
+                            authMode = AdminAuthMode.ACCESS_DENIED,
+                            isGateReady = true,
+                            hasAdminAccess = false,
+                            isUnlocked = false,
+                            claimedUsernameHint = "",
+                            activeAccountLabel = session.email.ifBlank { _uiState.value.currentUser.fullName },
+                            accessDeniedReason = serverCheck.reason
+                                ?: "Another account already controls the Super Admin panel."
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            // Lock single-owner slot on Supabase when migration RPC is present
+            val serverClaim = backend.superAdminService.claimServerAdminOwner()
+            if (serverClaim.isSuccess && serverClaim.getOrNull() == false) {
+                _uiState.update {
+                    it.copy(
+                        superAdmin = SuperAdminUiState(
+                            authMode = AdminAuthMode.ACCESS_DENIED,
+                            isGateReady = true,
+                            hasAdminAccess = false,
+                            isUnlocked = false,
+                            claimedUsernameHint = "",
+                            activeAccountLabel = session.email.ifBlank { _uiState.value.currentUser.fullName },
+                            accessDeniedReason = "Another account has already claimed control of the Super Admin panel."
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val result = backend.localAdminCredentialStore.claimCredentials(
+                rawUsername = username,
+                rawPassword = password,
+                ownerUid = accountUid,
+                ownerEmail = accountEmail
+            )
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            authMode = AdminAuthMode.CLAIMED_LOCAL,
+                            hasAdminAccess = true,
+                            accessDeniedReason = null,
+                            claimedUsernameHint = username.trim(),
+                            isUnlocked = true,
+                            isActionBusy = false,
+                            failedAttempts = 0,
+                            lockoutRemainingSeconds = 0,
+                            infoMessage = "Super Admin account locked to your account and unlocked."
+                        )
+                    )
+                }
+                refreshSuperAdminDashboard()
+            }.onFailure { err ->
+                initSuperAdminGate()
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isActionBusy = false,
+                            errorMessage = err.message ?: "Could not save Super Admin credentials."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun unlockSuperAdmin(username: String, password: String) {
+        val current = _uiState.value.superAdmin
+        if (!current.hasAdminAccess || current.authMode == AdminAuthMode.ACCESS_DENIED || current.authMode == AdminAuthMode.SIGN_IN_REQUIRED) {
+            return
+        }
+        val session = backend.currentSession()
+        if (session == null || !_uiState.value.isAuthenticated) {
+            initSuperAdminGate()
+            return
+        }
+        if (current.lockoutRemainingSeconds > 0) {
+            _uiState.update {
+                it.copy(
+                    superAdmin = it.superAdmin.copy(
+                        errorMessage = "Too many failed attempts. Try again in ${current.lockoutRemainingSeconds}s."
+                    )
+                )
+            }
+            return
+        }
+        if (username.isBlank() || password.isBlank()) {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(errorMessage = "Enter both username and password."))
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(isActionBusy = true, errorMessage = null, infoMessage = null))
+            }
+            val accountEmail = session.email.trim().lowercase()
+            val accountUid = session.firebaseUid.ifBlank { _uiState.value.currentUser.id }
+
+            val serverCheck = backend.superAdminService.verifyAccountAdminAccess(accountEmail)
+            if (!serverCheck.isAuthorized) {
+                _uiState.update {
+                    it.copy(
+                        superAdmin = SuperAdminUiState(
+                            authMode = AdminAuthMode.ACCESS_DENIED,
+                            isGateReady = true,
+                            hasAdminAccess = false,
+                            isUnlocked = false,
+                            claimedUsernameHint = "",
+                            activeAccountLabel = session.email.ifBlank { _uiState.value.currentUser.fullName },
+                            accessDeniedReason = serverCheck.reason
+                                ?: "You do not have access to the Super Admin panel."
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val valid = backend.localAdminCredentialStore.verifyCredentials(
+                rawUsername = username,
+                rawPassword = password,
+                callerUid = accountUid,
+                callerEmail = accountEmail
+            )
+            if (valid) {
+                adminLockoutJob?.cancel()
+                adminLockoutJob = null
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isUnlocked = true,
+                            hasAdminAccess = true,
+                            isActionBusy = false,
+                            failedAttempts = 0,
+                            lockoutRemainingSeconds = 0,
+                            errorMessage = null
+                        )
+                    )
+                }
+                refreshSuperAdminDashboard()
+            } else {
+                val nextAttempts = _uiState.value.superAdmin.failedAttempts + 1
+                if (nextAttempts >= MAX_ADMIN_LOGIN_ATTEMPTS) {
+                    _uiState.update {
+                        it.copy(
+                            superAdmin = it.superAdmin.copy(
+                                isActionBusy = false,
+                                failedAttempts = 0,
+                                lockoutRemainingSeconds = ADMIN_LOCKOUT_SECONDS,
+                                errorMessage = "Too many failed attempts. Console locked for ${ADMIN_LOCKOUT_SECONDS}s."
+                            )
+                        )
+                    }
+                    startAdminLockoutTicker()
+                } else {
+                    val remaining = MAX_ADMIN_LOGIN_ATTEMPTS - nextAttempts
+                    _uiState.update {
+                        it.copy(
+                            superAdmin = it.superAdmin.copy(
+                                isActionBusy = false,
+                                failedAttempts = nextAttempts,
+                                errorMessage = "Invalid username or password ($remaining attempt${if (remaining == 1) "" else "s"} left)."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startAdminLockoutTicker() {
+        adminLockoutJob?.cancel()
+        adminLockoutJob = viewModelScope.launch {
+            while (_uiState.value.superAdmin.lockoutRemainingSeconds > 0) {
+                delay(1_000L)
+                _uiState.update { state ->
+                    val next = (state.superAdmin.lockoutRemainingSeconds - 1).coerceAtLeast(0)
+                    state.copy(
+                        superAdmin = state.superAdmin.copy(
+                            lockoutRemainingSeconds = next,
+                            errorMessage = if (next == 0) null else state.superAdmin.errorMessage
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun lockSuperAdmin() {
+        _uiState.update { state ->
+            state.copy(
+                superAdmin = state.superAdmin.copy(
+                    isUnlocked = false,
+                    isLoading = false,
+                    isActionBusy = false,
+                    errorMessage = null,
+                    infoMessage = null
+                )
+            )
+        }
+    }
+
+    fun updateSuperAdminCredentials(
+        currentPassword: String,
+        newUsername: String,
+        newPassword: String,
+        confirmNewPassword: String
+    ) {
+        if (!_uiState.value.superAdmin.isUnlocked) return
+        if (newPassword != confirmNewPassword) {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(errorMessage = "New passwords do not match.", infoMessage = null))
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(isActionBusy = true, errorMessage = null, infoMessage = null))
+            }
+            val result = backend.localAdminCredentialStore.updateCredentials(
+                currentPassword = currentPassword,
+                newRawUsername = newUsername,
+                newRawPassword = newPassword
+            )
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isActionBusy = false,
+                            claimedUsernameHint = newUsername.trim(),
+                            infoMessage = "Super Admin credentials updated."
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isActionBusy = false,
+                            errorMessage = err.message ?: "Could not update credentials."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private var lastDirectLiveSnapshot: AdminDashboardSnapshot? = null
+
+    fun adminConnectFirebaseAccount(email: String, password: String) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank() || password.isBlank()) {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(errorMessage = "Enter your LoyalChat email and password."))
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(isActionBusy = true, errorMessage = null, infoMessage = null))
+            }
+            val result = backend.authService.signInWithEmail(cleanEmail, password)
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isActionBusy = false,
+                            infoMessage = "Verifying administrator permissions..."
+                        )
+                    )
+                }
+                initSuperAdminGate()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isActionBusy = false,
+                            errorMessage = userFacingMessage(err)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshSuperAdminDashboard(userSearch: String = "") {
+        val sa = _uiState.value.superAdmin
+        if (!sa.isUnlocked || !sa.hasAdminAccess) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(isLoading = true, errorMessage = null))
+            }
+            if (!BackendConfig.isSupabaseConfigured) {
+                lastDirectLiveSnapshot = null
+                applyLocalAdminSnapshot(liveSnapshot = null, isCloudConnected = false)
+                return@launch
+            }
+            if (!_uiState.value.isAuthenticated) {
+                lastDirectLiveSnapshot = null
+                applyLocalAdminSnapshot(liveSnapshot = null, isCloudConnected = false)
+                return@launch
+            }
+
+            // Ensure posts feed is also hydrated for the Content → Posts tab
+            val myId = _uiState.value.currentUser.id
+            if (myId.isNotBlank() && _uiState.value.newsPosts.isEmpty()) {
+                runCatching {
+                    backend.postService.fetchFeedPosts(
+                        currentProfileId = myId,
+                        category = NewsCategoryTab.FOR_YOU,
+                        limit = 50,
+                        offset = 0
+                    )
+                }.onSuccess { fetchedPosts ->
+                    _uiState.update { it.copy(newsPosts = fetchedPosts) }
+                }
+            }
+
+            val result = backend.superAdminService.fetchDashboardSnapshot(userSearch)
+            result.onSuccess { snapshot ->
+                if (snapshot.migrationRequired) {
+                    val direct = backend.superAdminService
+                        .fetchDirectLiveSnapshot(userSearch = userSearch, requireAuth = true)
+                        .getOrNull()
+                    lastDirectLiveSnapshot = direct
+                    applyLocalAdminSnapshot(liveSnapshot = direct, isCloudConnected = direct != null)
+                } else {
+                    lastDirectLiveSnapshot = null
+                    _uiState.update { state ->
+                        state.copy(
+                            superAdmin = state.superAdmin.copy(
+                                isLoading = false,
+                                isActionBusy = false,
+                                migrationRequired = false,
+                                isCloudConnected = true,
+                                overview = snapshot.overview,
+                                users = snapshot.users,
+                                groups = snapshot.groups,
+                                reports = snapshot.reports,
+                                appSettings = snapshot.appSettings,
+                                auditLogs = snapshot.auditLogs
+                            )
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                val direct = backend.superAdminService
+                    .fetchDirectLiveSnapshot(userSearch = userSearch, requireAuth = true)
+                    .getOrNull()
+                if (direct != null) {
+                    lastDirectLiveSnapshot = direct
+                    applyLocalAdminSnapshot(liveSnapshot = direct, isCloudConnected = true)
+                } else if (SuperAdminService.isMissingMigrationError(err)) {
+                    applyLocalAdminSnapshot(liveSnapshot = null, isCloudConnected = false)
+                } else {
+                    _uiState.update { state ->
+                        state.copy(
+                            superAdmin = state.superAdmin.copy(
+                                isLoading = false,
+                                isActionBusy = false,
+                                errorMessage = userFacingMessage(err)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun applyLocalAdminSnapshot(
+        localOverride: LocalAdminState? = null,
+        liveSnapshot: AdminDashboardSnapshot? = lastDirectLiveSnapshot,
+        isCloudConnected: Boolean = liveSnapshot != null && _uiState.value.isAuthenticated
+    ) {
+        val local = localOverride ?: backend.localAdminStateStore.load()
+        val state = _uiState.value
+
+        // Merge direct Supabase public_profiles + in-memory profiles (deduplicated by id)
+        val mergedUsersById = linkedMapOf<String, AdminUserRecord>()
+        if (state.currentUser.id.isNotBlank()) {
+            val me = state.currentUser
+            mergedUsersById[me.id] = AdminUserRecord(
+                id = me.id,
+                fullName = me.fullName.ifBlank { me.username.ifBlank { "You" } },
+                username = me.username,
+                contact = me.phone.ifBlank { me.location },
+                avatarUrl = me.avatarUrl.orEmpty(),
+                isActive = true,
+                isOnline = me.isOnline,
+                isVerified = me.isVerified,
+                appRole = "super_admin",
+                createdAt = ""
+            )
+        }
+        liveSnapshot?.users.orEmpty().forEach { u ->
+            if (u.id.isNotBlank()) {
+                val existing = mergedUsersById[u.id]
+                mergedUsersById[u.id] = if (existing != null) {
+                    u.copy(
+                        contact = existing.contact.ifBlank { u.contact },
+                        appRole = existing.appRole
+                    )
+                } else {
+                    u
+                }
+            }
+        }
+        state.users.forEach { u ->
+            if (u.id.isNotBlank() && u.id !in mergedUsersById) {
+                mergedUsersById[u.id] = AdminUserRecord(
+                    id = u.id,
+                    fullName = u.fullName.ifBlank { u.username.ifBlank { "User" } },
+                    username = u.username,
+                    contact = u.phone.ifBlank { u.location },
+                    avatarUrl = u.avatarUrl.orEmpty(),
+                    isActive = true,
+                    isOnline = u.isOnline,
+                    isVerified = u.isVerified,
+                    appRole = "user",
+                    createdAt = ""
+                )
+            }
+        }
+
+        val mappedUsers = mergedUsersById.values.map { u ->
+            val isActive = u.id !in local.suspendedUserIds
+            val isVerified = local.verifiedOverrides[u.id] ?: u.isVerified
+            val role = local.roleOverrides[u.id] ?: u.appRole
+            u.copy(
+                isActive = isActive,
+                isOnline = if (isActive) u.isOnline else false,
+                isVerified = isVerified,
+                appRole = role
+            )
+        }
+
+        val visiblePosts = state.newsPosts
+            .filterNot { it.id in local.deletedPostIds }
+            .map { p ->
+                val trend = local.trendingOverrides[p.id]
+                if (trend != null) p.copy(isTrending = trend) else p
+            }
+
+        val visibleConversations = state.conversations.filterNot { conv ->
+            conv.isGroup && (conv.id in local.deletedGroupIds || (conv.groupId != null && conv.groupId in local.deletedGroupIds))
+        }
+
+        val visibleGroups = buildList {
+            liveSnapshot?.groups.orEmpty()
+                .filterNot { it.id in local.deletedGroupIds || it.conversationId in local.deletedGroupIds }
+                .forEach { add(it) }
+            visibleConversations.filter { it.isGroup }.forEach { conv ->
+                val gid = conv.groupId ?: conv.id
+                if (none { it.id == gid || it.conversationId == conv.id }) {
+                    add(
+                        AdminGroupRecord(
+                            id = gid,
+                            conversationId = conv.id,
+                            name = conv.title,
+                            description = conv.groupDescription.ifBlank { conv.subtitle },
+                            avatarUrl = conv.avatarUrl.orEmpty(),
+                            privacy = "private",
+                            createdAt = conv.timestamp
+                        )
+                    )
+                }
+            }
+        }
+
+        val mappedReports = liveSnapshot?.reports.orEmpty().map { r ->
+            val statusOverride = local.reportStatusOverrides[r.id]
+            if (statusOverride != null) r.copy(status = statusOverride) else r
+        }
+
+        val totalPostsCount = maxOf(
+            visiblePosts.size,
+            ((liveSnapshot?.overview?.totalPosts ?: 0) - local.deletedPostIds.size).coerceAtLeast(0)
+        )
+        val totalLoadedMessages = maxOf(
+            state.messagesByConversation.values.sumOf { it.size },
+            liveSnapshot?.overview?.totalMessages ?: 0
+        )
+        val totalLoadedComments = maxOf(
+            state.commentsByPostId.values.sumOf { it.size }.coerceAtLeast(state.comments.size),
+            liveSnapshot?.overview?.totalComments ?: 0
+        )
+        val totalCallsCount = maxOf(
+            state.callHistory.size,
+            liveSnapshot?.overview?.totalCalls ?: 0
+        )
+
+        val stats = AdminOverviewStats(
+            totalUsers = mappedUsers.size,
+            onlineUsers = mappedUsers.count { it.isOnline },
+            verifiedUsers = mappedUsers.count { it.isVerified },
+            suspendedUsers = mappedUsers.count { !it.isActive },
+            totalPosts = totalPostsCount,
+            totalComments = totalLoadedComments,
+            totalMessages = totalLoadedMessages,
+            totalGroups = visibleGroups.size,
+            totalCalls = totalCallsCount,
+            pendingReports = mappedReports.count { it.status == "pending" || it.status == "reviewing" },
+            totalReports = mappedReports.size
+        )
+
+        _uiState.update { prev ->
+            prev.copy(
+                newsPosts = visiblePosts,
+                conversations = visibleConversations,
+                superAdmin = prev.superAdmin.copy(
+                    isLoading = false,
+                    isActionBusy = false,
+                    migrationRequired = true,
+                    isCloudConnected = isCloudConnected,
+                    overview = stats,
+                    users = mappedUsers,
+                    groups = visibleGroups,
+                    reports = mappedReports,
+                    appSettings = local.appSettings,
+                    auditLogs = local.auditLogs
+                )
+            )
+        }
+    }
+
+    private fun currentAdminActorLabel(): String {
+        val state = _uiState.value
+        return state.superAdmin.claimedUsernameHint.ifBlank {
+            state.currentUser.fullName.ifBlank { "Super Admin" }
+        }
+    }
+
+    private fun runLocalAdminUpdate(
+        successMessage: String,
+        action: String,
+        targetType: String,
+        targetId: String = "",
+        details: String = "",
+        transform: (LocalAdminState) -> LocalAdminState
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(isActionBusy = true, errorMessage = null, infoMessage = null))
+            }
+            val updated = backend.localAdminStateStore.update { current ->
+                val mutated = transform(current)
+                val logEntry = backend.localAdminStateStore.newLog(
+                    actorLabel = currentAdminActorLabel(),
+                    action = action,
+                    targetType = targetType,
+                    targetId = targetId,
+                    details = details
+                )
+                mutated.copy(auditLogs = listOf(logEntry) + mutated.auditLogs)
+            }
+            applyLocalAdminSnapshot(updated)
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(infoMessage = successMessage))
+            }
+        }
+    }
+
+    private fun runSuperAdminAction(
+        successMessage: String,
+        refreshFeedAfter: Boolean = false,
+        refreshChatsAfter: Boolean = false,
+        localFallback: (() -> Unit)? = null,
+        block: suspend () -> Result<Any?>
+    ) {
+        if (!_uiState.value.superAdmin.isUnlocked) return
+        if (_uiState.value.superAdmin.migrationRequired && localFallback != null) {
+            localFallback()
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(isActionBusy = true, errorMessage = null, infoMessage = null))
+            }
+            block().onSuccess {
+                _uiState.update {
+                    it.copy(superAdmin = it.superAdmin.copy(isActionBusy = false, infoMessage = successMessage))
+                }
+                refreshSuperAdminDashboard()
+                if (refreshFeedAfter) refreshFeedPosts()
+                if (refreshChatsAfter) {
+                    val myId = _uiState.value.currentUser.id
+                    if (myId.isNotBlank()) {
+                        runCatching { backend.chatService.fetchMyConversations(myId) }
+                            .onSuccess { convs -> _uiState.update { it.copy(conversations = convs) } }
+                    }
+                }
+            }.onFailure { err ->
+                if (SuperAdminService.isMissingMigrationError(err) && localFallback != null) {
+                    localFallback()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            superAdmin = it.superAdmin.copy(
+                                isActionBusy = false,
+                                errorMessage = userFacingMessage(err)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun adminToggleUserStatus(userId: String, isActive: Boolean) {
+        val label = if (isActive) "User reactivated." else "User suspended."
+        runSuperAdminAction(
+            successMessage = label,
+            localFallback = {
+                runLocalAdminUpdate(
+                    successMessage = "$label (saved locally)",
+                    action = if (isActive) "REACTIVATE_USER" else "SUSPEND_USER",
+                    targetType = "profile",
+                    targetId = userId,
+                    details = if (isActive) "Reactivated user locally" else "Suspended user locally"
+                ) { s ->
+                    val nextSet = if (isActive) s.suspendedUserIds - userId else s.suspendedUserIds + userId
+                    s.copy(suspendedUserIds = nextSet)
+                }
+            }
+        ) {
+            backend.superAdminService.setUserStatus(userId, isActive)
+        }
+    }
+
+    fun adminToggleUserVerified(userId: String, isVerified: Boolean) {
+        val label = if (isVerified) "Verified badge granted." else "Verified badge removed."
+        runSuperAdminAction(
+            successMessage = label,
+            localFallback = {
+                runLocalAdminUpdate(
+                    successMessage = "$label (saved locally)",
+                    action = if (isVerified) "VERIFY_USER" else "UNVERIFY_USER",
+                    targetType = "profile",
+                    targetId = userId,
+                    details = if (isVerified) "Granted verified badge" else "Removed verified badge"
+                ) { s ->
+                    s.copy(verifiedOverrides = s.verifiedOverrides + (userId to isVerified))
+                }
+            }
+        ) {
+            backend.superAdminService.setUserVerified(userId, isVerified)
+        }
+    }
+
+    fun adminSetUserRole(userId: String, role: String) {
+        runSuperAdminAction(
+            successMessage = "Role updated to $role.",
+            localFallback = {
+                runLocalAdminUpdate(
+                    successMessage = "Role updated to $role (saved locally).",
+                    action = "SET_USER_ROLE",
+                    targetType = "profile",
+                    targetId = userId,
+                    details = "Role set to $role"
+                ) { s ->
+                    s.copy(roleOverrides = s.roleOverrides + (userId to role))
+                }
+            }
+        ) {
+            backend.superAdminService.setUserRole(userId, role)
+        }
+    }
+
+    fun adminPurgeUserContent(userId: String) {
+        if (!_uiState.value.superAdmin.isUnlocked) return
+        if (_uiState.value.superAdmin.migrationRequired) {
+            val matchingPostIds = _uiState.value.newsPosts.filter { it.authorId == userId }.map { it.id }.toSet()
+            runLocalAdminUpdate(
+                successMessage = "Removed ${matchingPostIds.size} post(s) locally.",
+                action = "PURGE_USER_CONTENT",
+                targetType = "profile",
+                targetId = userId,
+                details = "Removed ${matchingPostIds.size} post(s)"
+            ) { s ->
+                s.copy(deletedPostIds = s.deletedPostIds + matchingPostIds)
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(isActionBusy = true, errorMessage = null, infoMessage = null))
+            }
+            backend.superAdminService.purgeUserContent(userId).onSuccess { count ->
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isActionBusy = false,
+                            infoMessage = "Removed $count post(s) and comment(s)."
+                        )
+                    )
+                }
+                refreshSuperAdminDashboard()
+                refreshFeedPosts()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isActionBusy = false,
+                            errorMessage = userFacingMessage(err)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun adminDeletePost(postId: String) {
+        runSuperAdminAction(
+            successMessage = "Post removed.",
+            refreshFeedAfter = true,
+            localFallback = {
+                viewModelScope.launch {
+                    val syncedCloud = if (_uiState.value.isAuthenticated) {
+                        backend.superAdminService.tryDirectDeletePost(postId)
+                    } else false
+                    runLocalAdminUpdate(
+                        successMessage = if (syncedCloud) "Post deleted from database." else "Post hidden locally.",
+                        action = "DELETE_POST",
+                        targetType = "post",
+                        targetId = postId,
+                        details = if (syncedCloud) "Deleted on Supabase" else "Hidden from feed locally"
+                    ) { s ->
+                        s.copy(deletedPostIds = s.deletedPostIds + postId)
+                    }
+                }
+            }
+        ) {
+            backend.superAdminService.deletePost(postId)
+        }
+    }
+
+    fun adminTogglePostTrending(postId: String, isTrending: Boolean) {
+        val label = if (isTrending) "Post featured in Trending." else "Post removed from Trending."
+        runSuperAdminAction(
+            successMessage = label,
+            refreshFeedAfter = true,
+            localFallback = {
+                viewModelScope.launch {
+                    val syncedCloud = if (_uiState.value.isAuthenticated) {
+                        backend.superAdminService.tryDirectTogglePostTrending(postId, isTrending)
+                    } else false
+                    runLocalAdminUpdate(
+                        successMessage = if (syncedCloud) "$label (synced)" else "$label (saved locally)",
+                        action = if (isTrending) "FEATURE_POST" else "UNFEATURE_POST",
+                        targetType = "post",
+                        targetId = postId,
+                        details = if (isTrending) "Marked trending" else "Removed from trending"
+                    ) { s ->
+                        s.copy(trendingOverrides = s.trendingOverrides + (postId to isTrending))
+                    }
+                }
+            }
+        ) {
+            backend.superAdminService.togglePostTrending(postId, isTrending)
+        }
+    }
+
+    fun adminDeleteGroup(groupId: String) {
+        runSuperAdminAction(
+            successMessage = "Group deleted.",
+            refreshChatsAfter = true,
+            localFallback = {
+                viewModelScope.launch {
+                    val syncedCloud = if (_uiState.value.isAuthenticated) {
+                        backend.superAdminService.tryDirectDeleteGroup(groupId)
+                    } else false
+                    runLocalAdminUpdate(
+                        successMessage = if (syncedCloud) "Group deleted from database." else "Group removed locally.",
+                        action = "DELETE_GROUP",
+                        targetType = "group",
+                        targetId = groupId,
+                        details = if (syncedCloud) "Deleted on Supabase" else "Removed locally"
+                    ) { s ->
+                        s.copy(deletedGroupIds = s.deletedGroupIds + groupId)
+                    }
+                }
+            }
+        ) {
+            backend.superAdminService.deleteGroup(groupId)
+        }
+    }
+
+    fun adminUpdateReportStatus(reportId: String, status: String) {
+        runSuperAdminAction(
+            successMessage = "Report marked as $status.",
+            localFallback = {
+                runLocalAdminUpdate(
+                    successMessage = "Report marked as $status (saved locally).",
+                    action = "UPDATE_REPORT",
+                    targetType = "report",
+                    targetId = reportId,
+                    details = "Status set to $status"
+                ) { s ->
+                    s.copy(reportStatusOverrides = s.reportStatusOverrides + (reportId to status))
+                }
+            }
+        ) {
+            backend.superAdminService.updateReportStatus(reportId, status)
+        }
+    }
+
+    fun adminSendBroadcast(title: String, body: String) {
+        if (!_uiState.value.superAdmin.isUnlocked) return
+        if (title.isBlank() || body.isBlank()) {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(errorMessage = "Enter both a title and announcement message."))
+            }
+            return
+        }
+        if (_uiState.value.superAdmin.migrationRequired) {
+            val cleanTitle = title.trim()
+            val cleanBody = body.trim()
+            val notif = AppNotification(
+                id = "local_broadcast_${UUID.randomUUID()}",
+                userId = _uiState.value.currentUser.id.ifBlank { "local" },
+                actorName = cleanTitle,
+                message = cleanBody,
+                timestamp = "Just now",
+                type = NotificationType.OFFICIAL,
+                isRead = false
+            )
+            _uiState.update { prev ->
+                prev.copy(notifications = listOf(notif) + prev.notifications)
+            }
+            runLocalAdminUpdate(
+                successMessage = "Announcement posted to notifications (saved locally).",
+                action = "BROADCAST_ANNOUNCEMENT",
+                targetType = "system",
+                details = "\"$cleanTitle\" — $cleanBody"
+            ) { it }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(superAdmin = it.superAdmin.copy(isActionBusy = true, errorMessage = null, infoMessage = null))
+            }
+            backend.superAdminService.sendBroadcast(title, body).onSuccess { count ->
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isActionBusy = false,
+                            infoMessage = "Announcement delivered to $count active user(s)."
+                        )
+                    )
+                }
+                refreshSuperAdminDashboard()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        superAdmin = it.superAdmin.copy(
+                            isActionBusy = false,
+                            errorMessage = userFacingMessage(err)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun adminSaveAppSettings(settings: AdminAppSettings) {
+        runSuperAdminAction(
+            successMessage = "Global app controls saved.",
+            localFallback = {
+                runLocalAdminUpdate(
+                    successMessage = "App controls saved locally.",
+                    action = "UPDATE_APP_SETTINGS",
+                    targetType = "system",
+                    details = "maintenance=${settings.maintenanceMode}, reg=${settings.allowRegistrations}, media=${settings.allowMediaUploads}, calls=${settings.allowCalls}"
+                ) { s ->
+                    s.copy(appSettings = settings)
+                }
+            }
+        ) {
+            backend.superAdminService.updateAppSettings(settings)
+        }
+    }
+
+    fun clearSuperAdminMessages() {
+        _uiState.update {
+            it.copy(superAdmin = it.superAdmin.copy(errorMessage = null, infoMessage = null))
+        }
     }
 
     private fun currentFirebaseUidOrThrow(): String =
@@ -2561,4 +4314,9 @@ class LoyalChatViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun userFacingMessage(t: Throwable): String =
         (t as? BackendException)?.message ?: t.localizedMessage ?: "An unexpected error occurred."
+
+    companion object {
+        private const val MAX_ADMIN_LOGIN_ATTEMPTS = 5
+        private const val ADMIN_LOCKOUT_SECONDS = 30
+    }
 }

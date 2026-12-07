@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,11 +64,13 @@ import com.example.ui.components.LoadingPlaceholder
 import com.example.ui.components.LoyalChatLogo
 import com.example.ui.components.LoyalChatWordmark
 import com.example.ui.components.LoyalErrorBanner
+import com.example.ui.components.LoyalPullToRefreshBox
 import com.example.ui.components.NewsPostCard
 import com.example.ui.components.PostEditRequest
 import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.QuickCommentDialog
 import com.example.ui.components.VerifiedBadge
+import com.example.ui.components.adaptiveHorizontalPadding
 import com.example.ui.theme.LoyalChatHeroGradient
 import com.example.ui.theme.LoyalChatPrimaryGradient
 import com.example.ui.theme.PrimaryBlue
@@ -101,9 +104,9 @@ fun HomeScreen(
     onDeletePost: (String) -> Unit = {},
     onReportPost: (String, String) -> Unit = { _, _ -> },
     onRetrySync: () -> Unit = {},
-    onDismissError: () -> Unit = {}
+    onDismissError: () -> Unit = {},
+    onRefresh: () -> Unit = {}
 ) {
-    val onlineUsers = state.users.filter { it.isOnline && !it.isBrand }.take(5)
     val recentConversations = state.conversations.take(4)
     val suggestedFriends = state.users.filter { !it.isFollowing && !it.isBrand }.take(3)
     val trendingPosts = state.newsPosts.filter { it.isTrending }.ifEmpty { state.newsPosts }.take(3)
@@ -111,27 +114,34 @@ fun HomeScreen(
     var deletingPost by remember { mutableStateOf<NewsPost?>(null) }
     var commentingPost by remember { mutableStateOf<NewsPost?>(null) }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        // Top Header
-        item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                shadowElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val screenWidth = maxWidth
+        val hPad = adaptiveHorizontalPadding(screenWidth)
+        val isNarrow = screenWidth < 350.dp
+        val isWide = screenWidth >= 600.dp
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Sticky Top Header
+        val isDark = MaterialTheme.colorScheme.background.red < 0.2f
+        val headerIconTint = if (isDark) MaterialTheme.colorScheme.onSurface else Color(0xFF0F294A)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = hPad, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LoyalChatLogo(size = 34.dp)
-                    Spacer(Modifier.width(8.dp))
-                    LoyalChatWordmark(fontSize = 21.sp, modifier = Modifier.weight(1f))
+                    LoyalChatLogo(size = if (isNarrow) 32.dp else 36.dp)
+                    Spacer(Modifier.width(9.dp))
+                    LoyalChatWordmark(
+                        fontSize = if (isNarrow) 20.sp else 23.sp,
+                        modifier = Modifier.weight(1f)
+                    )
 
                     IconButton(
                         onClick = onSearchClick,
@@ -140,7 +150,7 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.Filled.Search,
                             contentDescription = "Search and discover",
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = headerIconTint
                         )
                     }
                     IconButton(
@@ -151,7 +161,11 @@ fun HomeScreen(
                             badge = {
                                 if (state.unreadNotificationsCount > 0) {
                                     Badge(containerColor = PrimaryBlue, contentColor = PureWhite) {
-                                        Text(state.unreadNotificationsCount.toString(), fontSize = 10.sp)
+                                        Text(
+                                            text = if (state.unreadNotificationsCount > 9) "9+" else state.unreadNotificationsCount.toString(),
+                                            fontSize = 10.sp,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }
@@ -159,17 +173,34 @@ fun HomeScreen(
                             Icon(
                                 imageVector = Icons.Filled.Notifications,
                                 contentDescription = "Notifications",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = headerIconTint
                             )
                         }
                     }
                 }
+                HorizontalDivider(
+                    thickness = 0.6.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                )
             }
         }
 
+    LoyalPullToRefreshBox(
+        isRefreshing = state.isRefreshing,
+        onRefresh = onRefresh,
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+    ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isNarrow) 14.dp else 18.dp)
+    ) {
+
         if (!state.screenError.isNullOrBlank()) {
             item {
-                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Box(modifier = Modifier.padding(horizontal = hPad)) {
                     LoyalErrorBanner(
                         message = state.screenError,
                         onRetry = onRetrySync,
@@ -184,11 +215,11 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = hPad)
                     .clip(RoundedCornerShape(24.dp))
                     .background(LoyalChatHeroGradient)
                     .clickable(onClick = onProfileClick)
-                    .padding(18.dp)
+                    .padding(if (isNarrow) 14.dp else if (isWide) 22.dp else 18.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -196,25 +227,29 @@ fun HomeScreen(
                 ) {
                     ProfileAvatar(
                         name = state.currentUser.fullName.ifBlank { "Friend" },
-                        size = 56.dp,
+                        size = if (isNarrow) 48.dp else if (isWide) 62.dp else 56.dp,
                         photoRes = state.currentUser.photoRes,
                         avatarUrl = state.currentUser.avatarUrl,
                         isOnline = true,
                         colorStart = Color(0xFF102A56),
                         colorEnd = PrimaryBlue
                     )
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(if (isNarrow) 12.dp else 14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Welcome back, ${state.currentUser.fullName.substringBefore(" ").ifBlank { "Friend" }}!",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = PureWhite
+                            style = if (isNarrow) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                            color = PureWhite,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
                             text = "Stay connected with your friends and community.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = PureWhite.copy(alpha = 0.9f)
+                            color = PureWhite.copy(alpha = 0.9f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Icon(
@@ -226,144 +261,12 @@ fun HomeScreen(
             }
         }
 
-        // Quick Actions
-        item {
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(
-                    text = "Quick Actions",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    QuickActionTile(
-                        icon = Icons.Filled.EditNote,
-                        label = "New Chat",
-                        onClick = onNewChatClick,
-                        modifier = Modifier.weight(1f),
-                        testTag = "qa_new_chat"
-                    )
-                    QuickActionTile(
-                        icon = Icons.Filled.Call,
-                        label = "Voice Call",
-                        onClick = onVoiceCallsClick,
-                        modifier = Modifier.weight(1f),
-                        testTag = "qa_voice_call"
-                    )
-                    QuickActionTile(
-                        icon = Icons.Filled.Videocam,
-                        label = "Video Call",
-                        onClick = onVideoCallClick,
-                        modifier = Modifier.weight(1f),
-                        testTag = "qa_video_call"
-                    )
-                    QuickActionTile(
-                        icon = Icons.Filled.Newspaper,
-                        label = "Create News",
-                        onClick = onCreateNewsClick,
-                        modifier = Modifier.weight(1f),
-                        testTag = "qa_create_news"
-                    )
-                }
-            }
-        }
-
-        if (state.isLoadingInitial && state.users.isEmpty() && state.conversations.isEmpty()) {
-            item { LoadingPlaceholder() }
-        }
-
-        // Online Friends
-        item {
-            Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Online Friends",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "${onlineUsers.size} active",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = PrimaryBlue
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                if (onlineUsers.isEmpty()) {
-                    Text(
-                        text = "No friends currently online.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SecondaryText,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                } else {
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                    ) {
-                        val spacing = when {
-                            maxWidth < 340.dp -> 4.dp
-                            maxWidth < 460.dp -> 8.dp
-                            else -> 12.dp
-                        }
-                        val slotWidth = (maxWidth - spacing * 4) / 5f
-                        val avatarSize = (slotWidth - 8.dp).coerceIn(44.dp, 58.dp)
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(spacing),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            onlineUsers.forEach { user ->
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { onOpenUserProfile(user.id) }
-                                        .padding(vertical = 4.dp)
-                                ) {
-                                    ProfileAvatar(
-                                        name = user.fullName,
-                                        size = avatarSize,
-                                        photoRes = user.photoRes,
-                                        avatarUrl = user.avatarUrl,
-                                        isOnline = true,
-                                        colorStart = user.avatarColorStart,
-                                        colorEnd = user.avatarColorEnd
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = user.fullName.substringBefore(" "),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         // Trending News
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = hPad),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -390,7 +293,7 @@ fun HomeScreen(
                     text = "No news posts yet. Share an update in the News tab!",
                     style = MaterialTheme.typography.bodySmall,
                     color = SecondaryText,
-                    modifier = Modifier.padding(horizontal = 16.dp)
+                    modifier = Modifier.padding(horizontal = hPad)
                 )
             }
         } else {
@@ -398,7 +301,7 @@ fun HomeScreen(
                 val author = state.users.find { it.id == post.authorId }
                     ?: if (post.authorId == state.currentUser.id) state.currentUser else null
                 val isOwn = post.authorId == state.currentUser.id
-                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Box(modifier = Modifier.padding(horizontal = hPad)) {
                     NewsPostCard(
                         post = post,
                         author = author,
@@ -421,9 +324,173 @@ fun HomeScreen(
             }
         }
 
+        // Quick Actions
+        item {
+            Column(modifier = Modifier.padding(horizontal = hPad)) {
+                Text(
+                    text = "Quick Actions",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(Modifier.height(10.dp))
+                val tileGap = if (screenWidth < 380.dp) 8.dp else if (isWide) 14.dp else 10.dp
+                if (isNarrow) {
+                    Column(verticalArrangement = Arrangement.spacedBy(tileGap)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(tileGap)
+                        ) {
+                            QuickActionTile(
+                                icon = Icons.Filled.EditNote,
+                                label = "New Chat",
+                                onClick = onNewChatClick,
+                                modifier = Modifier.weight(1f),
+                                testTag = "qa_new_chat"
+                            )
+                            QuickActionTile(
+                                icon = Icons.Filled.Call,
+                                label = "Voice Call",
+                                onClick = onVoiceCallsClick,
+                                modifier = Modifier.weight(1f),
+                                testTag = "qa_voice_call"
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(tileGap)
+                        ) {
+                            QuickActionTile(
+                                icon = Icons.Filled.Videocam,
+                                label = "Video Call",
+                                onClick = onVideoCallClick,
+                                modifier = Modifier.weight(1f),
+                                testTag = "qa_video_call"
+                            )
+                            QuickActionTile(
+                                icon = Icons.Filled.Newspaper,
+                                label = "Create News",
+                                onClick = onCreateNewsClick,
+                                modifier = Modifier.weight(1f),
+                                testTag = "qa_create_news"
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tileGap)
+                    ) {
+                        QuickActionTile(
+                            icon = Icons.Filled.EditNote,
+                            label = "New Chat",
+                            onClick = onNewChatClick,
+                            modifier = Modifier.weight(1f),
+                            testTag = "qa_new_chat"
+                        )
+                        QuickActionTile(
+                            icon = Icons.Filled.Call,
+                            label = "Voice Call",
+                            onClick = onVoiceCallsClick,
+                            modifier = Modifier.weight(1f),
+                            testTag = "qa_voice_call"
+                        )
+                        QuickActionTile(
+                            icon = Icons.Filled.Videocam,
+                            label = "Video Call",
+                            onClick = onVideoCallClick,
+                            modifier = Modifier.weight(1f),
+                            testTag = "qa_video_call"
+                        )
+                        QuickActionTile(
+                            icon = Icons.Filled.Newspaper,
+                            label = "Create News",
+                            onClick = onCreateNewsClick,
+                            modifier = Modifier.weight(1f),
+                            testTag = "qa_create_news"
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.isLoadingInitial && state.users.isEmpty() && state.conversations.isEmpty()) {
+            item { LoadingPlaceholder() }
+        }
+
+        // Suggested Friends
+        item {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = hPad),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Suggested Friends",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Discover >",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = PrimaryBlue,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onSearchClick)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                if (suggestedFriends.isEmpty()) {
+                    Text(
+                        text = "Discover more people in Search.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SecondaryText,
+                        modifier = Modifier.padding(horizontal = hPad)
+                    )
+                } else {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = hPad)
+                    ) {
+                        val spacing = if (maxWidth < 360.dp) 8.dp else 12.dp
+                        val isCompact = maxWidth < 380.dp
+                        val avatarSize = if (maxWidth < 340.dp) 44.dp else if (isCompact) 48.dp else 56.dp
+                        val targetSlots = if (maxWidth < 320.dp) 2 else 3
+                        val padTrailingSlots = maxWidth >= 460.dp
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            suggestedFriends.take(targetSlots).forEach { friend ->
+                                SuggestedFriendCard(
+                                    user = friend,
+                                    avatarSize = avatarSize,
+                                    compact = isCompact,
+                                    onCardClick = { onOpenUserProfile(friend.id) },
+                                    onFollowClick = { onToggleFollowUser(friend.id) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (suggestedFriends.size < targetSlots && padTrailingSlots) {
+                                repeat(targetSlots - suggestedFriends.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Recent Chats
         item {
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+            Column(modifier = Modifier.padding(horizontal = hPad)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -452,79 +519,27 @@ fun HomeScreen(
                         color = SecondaryText
                     )
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        recentConversations.forEach { conv ->
-                            val contact = conv.primaryUserId?.let { id ->
-                                state.users.find { it.id == id }
-                            }
-                            ChatListItem(
-                                conversation = conv,
-                                photoRes = contact?.photoRes,
-                                avatarUrl = contact?.avatarUrl ?: conv.avatarUrl,
-                                onClick = { onOpenConversation(conv.id) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Suggested Friends
-        item {
-            Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Suggested Friends",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Discover >",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = PrimaryBlue,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onSearchClick)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                if (suggestedFriends.isEmpty()) {
-                    Text(
-                        text = "Discover more people in Search.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SecondaryText,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                } else {
-                    BoxWithConstraints(
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        shadowElevation = 1.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(18.dp))
                     ) {
-                        val spacing = if (maxWidth < 360.dp) 8.dp else 12.dp
-                        val isCompact = maxWidth < 380.dp
-                        val avatarSize = if (maxWidth < 340.dp) 44.dp else if (isCompact) 48.dp else 56.dp
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(spacing),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            suggestedFriends.forEach { friend ->
-                                SuggestedFriendCard(
-                                    user = friend,
-                                    avatarSize = avatarSize,
-                                    compact = isCompact,
-                                    onCardClick = { onOpenUserProfile(friend.id) },
-                                    onFollowClick = { onToggleFollowUser(friend.id) },
-                                    modifier = Modifier.weight(1f)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            recentConversations.forEachIndexed { idx, conv ->
+                                val contact = conv.primaryUserId?.let { id ->
+                                    state.users.find { it.id == id }
+                                }
+                                ChatListItem(
+                                    conversation = conv,
+                                    photoRes = contact?.photoRes,
+                                    avatarUrl = contact?.avatarUrl ?: conv.avatarUrl,
+                                    typingUsers = state.typingUsersByConversation[conv.id].orEmpty(),
+                                    showDivider = idx < recentConversations.lastIndex,
+                                    onClick = { onOpenConversation(conv.id) }
                                 )
                             }
                         }
@@ -532,6 +547,9 @@ fun HomeScreen(
                 }
             }
         }
+    }
+    }
+    }
     }
 
     editingPost?.let { target ->
@@ -580,13 +598,12 @@ private fun QuickActionTile(
     testTag: String
 ) {
     Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .testTag(testTag),
+        onClick = onClick,
+        modifier = modifier.testTag(testTag),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 3.dp
     ) {
         Column(
             modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
@@ -629,12 +646,12 @@ private fun SuggestedFriendCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onCardClick),
+        onClick = onCardClick,
+        modifier = modifier,
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 3.dp
     ) {
         Column(
             modifier = Modifier.padding(

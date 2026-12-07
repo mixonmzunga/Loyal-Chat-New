@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,13 +16,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
@@ -32,11 +39,17 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import com.example.notifications.LoyalChatNotificationManager
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -61,6 +74,7 @@ import com.example.model.AppearancePreferences
 import com.example.model.NotificationPreferences
 import com.example.model.PrivacyPreferences
 import com.example.state.LoyalChatUiState
+import com.example.ui.components.AdaptiveContentContainer
 import com.example.ui.components.AppHeader
 import com.example.ui.components.ContactCard
 import com.example.ui.components.LoyalChatLogo
@@ -89,7 +103,8 @@ fun SettingsScreen(
     onTermsClick: () -> Unit,
     onPrivacyPolicyClick: () -> Unit,
     onLogoutConfirm: () -> Unit,
-    onDeleteAccountConfirm: () -> Unit = {}
+    onDeleteAccountConfirm: () -> Unit = {},
+    onSuperAdminClick: () -> Unit = {}
 ) {
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
@@ -102,11 +117,12 @@ fun SettingsScreen(
         ) {
             AppHeader(title = "Settings", onBackClick = onBackClick)
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            AdaptiveContentContainer(maxWidth = 740.dp, modifier = Modifier.weight(1f)) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 if (!state.isBackendConfigured) {
                     item {
                         LoyalSetupNoticeBanner(
@@ -202,6 +218,53 @@ fun SettingsScreen(
                     )
                 }
 
+                item { SettingsSectionHeader("ADMINISTRATION") }
+                item {
+                    val hasAdminAccess = state.superAdmin.hasAdminAccess
+                    val adminGateChecked = state.superAdmin.isGateReady
+                    val isRestricted = adminGateChecked && !hasAdminAccess
+                    SettingsItem(
+                        icon = if (isRestricted) Icons.Filled.Lock else Icons.Filled.AdminPanelSettings,
+                        title = "Super Admin Console",
+                        subtitle = if (isRestricted) {
+                            "No access • Controlled by the primary admin account"
+                        } else {
+                            "Manage users, posts, groups, reports & app controls"
+                        },
+                        tint = if (isRestricted) SecondaryText else PrimaryBlue,
+                        modifier = Modifier
+                            .alpha(if (isRestricted) 0.48f else 1f)
+                            .testTag("settings_super_admin_item"),
+                        trailingContent = if (isRestricted) {
+                            {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Lock,
+                                            contentDescription = "No access",
+                                            tint = SecondaryText,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "No Access",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SecondaryText
+                                        )
+                                    }
+                                }
+                            }
+                        } else null,
+                        onClick = onSuperAdminClick
+                    )
+                }
+
                 item { SettingsSectionHeader("SUPPORT") }
                 item {
                     SettingsItem(
@@ -289,6 +352,7 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(20.dp))
+                }
                 }
             }
         }
@@ -503,9 +567,21 @@ fun PrivacySettingsScreen(
 fun NotificationSettingsScreen(
     state: LoyalChatUiState,
     onBackClick: () -> Unit,
-    onUpdatePrefs: (NotificationPreferences) -> Unit
+    onUpdatePrefs: (NotificationPreferences) -> Unit,
+    onTestBackgroundPush: ((onResult: (Boolean, String) -> Unit) -> Unit)? = null
 ) {
     val prefs = state.notificationPrefs
+    val context = LocalContext.current
+    var hasNotifPerm by remember { mutableStateOf(LoyalChatNotificationManager.hasNotificationPermission(context)) }
+    val canFullScreenCall = remember { LoyalChatNotificationManager.canUseFullScreenIntent(context) }
+    var isTestingPush by remember { mutableStateOf(false) }
+    var pushTestResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPerm = granted || LoyalChatNotificationManager.hasNotificationPermission(context)
+    }
 
     LoyalChatAppBackground(isDarkTheme = state.appearancePrefs.darkMode) {
         Column(
@@ -522,8 +598,8 @@ fun NotificationSettingsScreen(
                 item {
                     SettingsToggleItem(
                         icon = Icons.Filled.Notifications,
-                        title = "Message Notifications",
-                        subtitle = "Alert when friends or groups message you",
+                        title = "Message Popups",
+                        subtitle = "Heads-up popup with tone & vibration for chats",
                         checked = prefs.messageNotifications,
                         onCheckedChange = { onUpdatePrefs(prefs.copy(messageNotifications = it)) }
                     )
@@ -531,8 +607,8 @@ fun NotificationSettingsScreen(
                 item {
                     SettingsToggleItem(
                         icon = Icons.Filled.Call,
-                        title = "Call Notifications",
-                        subtitle = "Ring for incoming voice and video calls",
+                        title = "Incoming Call Alerts",
+                        subtitle = "Full-screen ringtone & vibration for voice/video calls",
                         checked = prefs.callNotifications,
                         onCheckedChange = { onUpdatePrefs(prefs.copy(callNotifications = it)) }
                     )
@@ -540,11 +616,145 @@ fun NotificationSettingsScreen(
                 item {
                     SettingsToggleItem(
                         icon = Icons.Filled.Newspaper,
-                        title = "News Notifications",
-                        subtitle = "Trending community stories & mentions",
+                        title = "Activity & News Popups",
+                        subtitle = "Likes, comments, follows, and trending alerts",
                         checked = prefs.newsNotifications,
                         onCheckedChange = { onUpdatePrefs(prefs.copy(newsNotifications = it)) }
                     )
+                }
+                item {
+                    SettingsToggleItem(
+                        icon = Icons.Filled.VolumeUp,
+                        title = "Alert Tones & Vibration",
+                        subtitle = "Play notification sound and vibrate on alerts",
+                        checked = prefs.inAppSounds,
+                        onCheckedChange = { onUpdatePrefs(prefs.copy(inAppSounds = it)) }
+                    )
+                }
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Device Permissions",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+                item {
+                    SettingsItem(
+                        icon = Icons.Filled.NotificationsActive,
+                        title = if (hasNotifPerm) "System Popups Enabled" else "Allow Popup Notifications",
+                        subtitle = if (hasNotifPerm) {
+                            "Tap to customize sound, vibration, or channels in Android settings"
+                        } else {
+                            "Required to show messages and alerts on top of your phone"
+                        },
+                        onClick = {
+                            if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                runCatching {
+                                    context.startActivity(
+                                        LoyalChatNotificationManager.buildAppNotificationSettingsIntent(context)
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    item {
+                        SettingsItem(
+                            icon = Icons.Filled.PhoneInTalk,
+                            title = if (canFullScreenCall) "Full-Screen Calls Enabled" else "Allow Full-Screen Calls",
+                            subtitle = "Show incoming voice and video calls over lock screen & other apps",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        LoyalChatNotificationManager.buildFullScreenIntentSettingsIntent(context)
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+                item {
+                    SettingsItem(
+                        icon = Icons.Filled.Shield,
+                        title = "Allow Background Delivery (Battery)",
+                        subtitle = "Set Battery to Unrestricted so popups arrive when the app is closed",
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    LoyalChatNotificationManager.buildAppDetailsSettingsIntent(context)
+                                )
+                            }
+                        }
+                    )
+                }
+                if (onTestBackgroundPush != null) {
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                if (!isTestingPush) {
+                                    isTestingPush = true
+                                    pushTestResult = null
+                                    onTestBackgroundPush { ok, message ->
+                                        isTestingPush = false
+                                        pushTestResult = ok to message
+                                    }
+                                }
+                            },
+                            enabled = !isTestingPush,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("test_closed_app_push_button")
+                        ) {
+                            Text(if (isTestingPush) "Testing Closed-App Push..." else "Test Closed-App Push (FCM)")
+                        }
+                    }
+                    pushTestResult?.let { (ok, message) ->
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (ok) PrimaryBlue.copy(alpha = 0.10f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (ok) PrimaryBlue.copy(alpha = 0.35f) else MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (ok) PrimaryBlue else MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            LoyalChatNotificationManager.showMessageNotification(
+                                context = context,
+                                conversationId = "test_preview",
+                                senderName = "LoyalChat",
+                                messageText = "Heads-up popup with tone and vibration is working!",
+                                dedupKey = "test_${System.currentTimeMillis()}"
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("test_notification_popup_button")
+                    ) {
+                        Text("Send Local Popup Preview")
+                    }
                 }
             }
         }

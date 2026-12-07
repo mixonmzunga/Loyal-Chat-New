@@ -2,6 +2,13 @@ package com.example.state
 
 import com.example.R
 import com.example.backend.firebase.PhoneVerificationState
+import com.example.backend.services.AdminAppSettings
+import com.example.backend.services.AdminAuditLogRecord
+import com.example.backend.services.AdminAuthMode
+import com.example.backend.services.AdminGroupRecord
+import com.example.backend.services.AdminOverviewStats
+import com.example.backend.services.AdminReportRecord
+import com.example.backend.services.AdminUserRecord
 import com.example.backend.services.SearchResultsBundle
 import com.example.backend.supabase.RealtimeConnectionState
 import com.example.config.BackendConfig
@@ -39,6 +46,7 @@ data class ActiveCallUiState(
     val contactId: String,
     val contactName: String,
     val participantIds: List<String> = emptyList(),
+    val conversationId: String? = null,
     val contactAvatarUrl: String? = null,
     val callType: CallType,
     val isIncoming: Boolean = false,
@@ -62,6 +70,30 @@ enum class AuthNavigationTarget {
     MAIN
 }
 
+data class SuperAdminUiState(
+    val authMode: AdminAuthMode = AdminAuthMode.SIGN_IN_REQUIRED,
+    val isGateReady: Boolean = false,
+    val hasAdminAccess: Boolean = false,
+    val accessDeniedReason: String? = null,
+    val activeAccountLabel: String = "",
+    val isUnlocked: Boolean = false,
+    val claimedUsernameHint: String = "",
+    val isLoading: Boolean = false,
+    val isActionBusy: Boolean = false,
+    val failedAttempts: Int = 0,
+    val lockoutRemainingSeconds: Int = 0,
+    val errorMessage: String? = null,
+    val infoMessage: String? = null,
+    val migrationRequired: Boolean = false,
+    val isCloudConnected: Boolean = false,
+    val overview: AdminOverviewStats = AdminOverviewStats(),
+    val users: List<AdminUserRecord> = emptyList(),
+    val groups: List<AdminGroupRecord> = emptyList(),
+    val reports: List<AdminReportRecord> = emptyList(),
+    val appSettings: AdminAppSettings = AdminAppSettings(),
+    val auditLogs: List<AdminAuditLogRecord> = emptyList()
+)
+
 data class LoyalChatUiState(
     val isBackendConfigured: Boolean = BackendConfig.isSupabaseConfigured,
     val isAuthChecking: Boolean = true,
@@ -80,12 +112,18 @@ data class LoyalChatUiState(
     val users: List<UserProfile> = emptyList(),
     val selectedCountry: CountryCode = MockDataRepository.countries.first(),
     val authFullName: String = "",
+    val authEmail: String = "",
+    val authPassword: String = "",
     val authPhoneNumber: String = "",
+    val isAuthBusy: Boolean = false,
+    val authErrorMessage: String? = null,
+    val authInfoMessage: String? = null,
     val verificationState: PhoneVerificationState = PhoneVerificationState(),
     val isProfileSaving: Boolean = false,
     val isUsernameAvailable: Boolean? = null,
     val conversations: List<ChatConversation> = emptyList(),
     val messagesByConversation: Map<String, List<ChatMessage>> = emptyMap(),
+    val typingUsersByConversation: Map<String, List<String>> = emptyMap(),
     val hasMoreMessagesByConv: Map<String, Boolean> = emptyMap(),
     val loadingMessagesForConv: String? = null,
     val isSendingMessage: Boolean = false,
@@ -118,6 +156,7 @@ data class LoyalChatUiState(
     val blockedUserIds: Set<String> = emptySet(),
     val blockedUsers: List<UserProfile> = emptyList(),
     val isLoadingInitial: Boolean = false,
+    val isRefreshing: Boolean = false,
     val isRefreshingFeed: Boolean = false,
     val isPublishingPost: Boolean = false,
     val isUploadingMedia: Boolean = false,
@@ -125,7 +164,8 @@ data class LoyalChatUiState(
     val screenError: String? = null,
     val statusBannerMessage: String? = null,
     val realtimeConnectionState: RealtimeConnectionState = RealtimeConnectionState.DISCONNECTED,
-    val isDeletingAccount: Boolean = false
+    val isDeletingAccount: Boolean = false,
+    val superAdmin: SuperAdminUiState = SuperAdminUiState()
 ) {
     val totalUnreadChatsCount: Int
         get() = conversations.sumOf { it.unreadCount }

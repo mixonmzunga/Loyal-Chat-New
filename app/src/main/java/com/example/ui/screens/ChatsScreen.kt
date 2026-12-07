@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,15 +17,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,8 +45,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.model.CallType
 import com.example.model.ChatFilterTab
 import com.example.model.ChatMessage
@@ -48,10 +60,14 @@ import com.example.ui.components.CategoryTabs
 import com.example.ui.components.ChatListItem
 import com.example.ui.components.EmptyState
 import com.example.ui.components.LoadingPlaceholder
+import com.example.ui.components.LoyalChatLogo
+import com.example.ui.components.LoyalChatWordmark
 import com.example.ui.components.LoyalSearchBar
 import com.example.ui.components.LoyalSticker
+import com.example.ui.components.adaptiveHorizontalPadding
 import com.example.ui.theme.LoyalChatPrimaryGradient
 import com.example.ui.theme.PrimaryBlue
+import com.example.ui.components.LoyalPullToRefreshBox
 import com.example.ui.theme.PureWhite
 import java.io.File
 
@@ -86,9 +102,11 @@ fun ChatsScreen(
     onOpenGroupInfo: (String) -> Unit,
     onOpenSharedMedia: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
-    onToggleMute: (String) -> Unit
+    onToggleMute: (String) -> Unit,
+    onRefresh: () -> Unit = {},
+    onTypingChange: (String, Boolean) -> Unit = { _, _ -> }
 ) {
-    var showSearchBar by remember { mutableStateOf(true) }
+    var showSearchBar by remember { mutableStateOf(false) }
 
     val filteredConversations = remember(
         state.conversations,
@@ -110,21 +128,30 @@ fun ChatsScreen(
         }
     }
 
-    if (isWideScreen) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val showSplitPane = isWideScreen && maxWidth >= 700.dp
+        val listPaneWidth = (maxWidth * 0.37f).coerceIn(290.dp, 390.dp)
+        val hPad = adaptiveHorizontalPadding(maxWidth)
+        val isCompactHeader = maxWidth < 360.dp
+
+    if (showSplitPane) {
         Row(modifier = Modifier.fillMaxSize()) {
             // Left Pane: Chat List
             Column(
                 modifier = Modifier
-                    .width(370.dp)
+                    .width(listPaneWidth)
                     .fillMaxHeight()
             ) {
                 ChatsHeaderBar(
+                    horizontalPadding = 14.dp,
+                    compact = listPaneWidth < 330.dp,
                     onSearchToggle = { showSearchBar = !showSearchBar },
                     onCallsClick = onOpenCallHistoryClick,
                     onCreateGroupClick = onCreateGroupClick,
                     onNewChatClick = onNewChatClick
                 )
                 ChatsListBody(
+                    horizontalPadding = 14.dp,
                     showSearchBar = showSearchBar,
                     searchQuery = state.chatSearchQuery,
                     onSearchChange = onSearchChange,
@@ -134,7 +161,8 @@ fun ChatsScreen(
                     selectedConversationId = state.selectedDesktopConversationId,
                     state = state,
                     onConversationClick = onSelectDesktopConversation,
-                    onNewChatClick = onNewChatClick
+                    onNewChatClick = onNewChatClick,
+                    onRefresh = onRefresh
                 )
             }
 
@@ -203,7 +231,8 @@ fun ChatsScreen(
                         },
                         onOpenSharedMedia = { onOpenSharedMedia(activeConv.id) },
                         onToggleFavorite = { onToggleFavorite(activeConv.id) },
-                        onToggleMute = { onToggleMute(activeConv.id) }
+                        onToggleMute = { onToggleMute(activeConv.id) },
+                        onTypingChange = { typing -> onTypingChange(activeConv.id, typing) }
                     )
                 }
             } else {
@@ -219,85 +248,174 @@ fun ChatsScreen(
             }
         }
     } else {
-        Column(modifier = Modifier.fillMaxSize()) {
-            ChatsHeaderBar(
-                onSearchToggle = { showSearchBar = !showSearchBar },
-                onCallsClick = onOpenCallHistoryClick,
-                onCreateGroupClick = onCreateGroupClick,
-                onNewChatClick = onNewChatClick
-            )
-            ChatsListBody(
-                showSearchBar = showSearchBar,
-                searchQuery = state.chatSearchQuery,
-                onSearchChange = onSearchChange,
-                selectedFilter = state.selectedChatFilter,
-                onSelectFilter = onSelectFilter,
-                conversations = filteredConversations,
-                selectedConversationId = null,
-                state = state,
-                onConversationClick = onOpenConversation,
-                onNewChatClick = onNewChatClick
-            )
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp)
+            ) {
+                ChatsHeaderBar(
+                    horizontalPadding = hPad,
+                    compact = isCompactHeader,
+                    onSearchToggle = {
+                        showSearchBar = !showSearchBar
+                        if (!showSearchBar && state.chatSearchQuery.isNotEmpty()) {
+                            onSearchChange("")
+                        }
+                    },
+                    onCallsClick = onOpenCallHistoryClick,
+                    onCreateGroupClick = onCreateGroupClick,
+                    onNewChatClick = onNewChatClick
+                )
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    ChatsListBody(
+                        horizontalPadding = hPad,
+                        showSearchBar = showSearchBar,
+                        searchQuery = state.chatSearchQuery,
+                        onSearchChange = onSearchChange,
+                        selectedFilter = state.selectedChatFilter,
+                        onSelectFilter = onSelectFilter,
+                        conversations = filteredConversations,
+                        selectedConversationId = null,
+                        state = state,
+                        onConversationClick = onOpenConversation,
+                        onNewChatClick = onNewChatClick,
+                        onRefresh = onRefresh
+                    )
+                    // Floating vibrant blue circular New Chat FAB (reference mockup style)
+                    Surface(
+                        onClick = onNewChatClick,
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 18.dp, bottom = 18.dp)
+                            .size(58.dp)
+                            .shadow(
+                                elevation = 12.dp,
+                                shape = CircleShape,
+                                ambientColor = PrimaryBlue.copy(alpha = 0.45f),
+                                spotColor = PrimaryBlue.copy(alpha = 0.50f)
+                            )
+                            .clip(CircleShape)
+                            .background(LoyalChatPrimaryGradient)
+                            .testTag("new_chat_fab")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.AddComment,
+                                contentDescription = "New Conversation",
+                                tint = PureWhite,
+                                modifier = Modifier.size(25.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
     }
 }
 
 @Composable
 private fun ChatsHeaderBar(
+    horizontalPadding: Dp = 16.dp,
+    compact: Boolean = false,
     onSearchToggle: () -> Unit,
     onCallsClick: () -> Unit,
     onCreateGroupClick: () -> Unit,
     onNewChatClick: () -> Unit
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val isDark = MaterialTheme.colorScheme.background.red < 0.2f
+    val iconTint = if (isDark) MaterialTheme.colorScheme.onSurface else Color(0xFF0F294A)
+
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-        shadowElevation = 1.dp,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Chats",
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(
-                onClick = onCallsClick,
-                modifier = Modifier.testTag("chats_calls_button")
-            ) {
-                Icon(Icons.Filled.Call, contentDescription = "Call History", tint = PrimaryBlue)
-            }
-            IconButton(
-                onClick = onCreateGroupClick,
-                modifier = Modifier.testTag("chats_create_group_button")
-            ) {
-                Icon(Icons.Filled.GroupAdd, contentDescription = "Create Group", tint = PrimaryBlue)
-            }
-            IconButton(onClick = onSearchToggle) {
-                Icon(Icons.Filled.Search, contentDescription = "Search chats", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            Spacer(Modifier.width(4.dp))
-            IconButton(
-                onClick = onNewChatClick,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(LoyalChatPrimaryGradient)
-                    .testTag("new_chat_fab")
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPadding, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.Add, contentDescription = "New Conversation", tint = PureWhite)
+                LoyalChatLogo(size = if (compact) 34.dp else 40.dp)
+                Spacer(Modifier.width(10.dp))
+                LoyalChatWordmark(
+                    fontSize = if (compact) 21.sp else 25.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onSearchToggle,
+                    modifier = Modifier.testTag("chats_search_toggle")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = "Search chats",
+                        tint = iconTint,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.testTag("chats_more_menu_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "More options",
+                            tint = iconTint,
+                            modifier = Modifier.size(25.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("New Chat") },
+                            leadingIcon = { Icon(Icons.Filled.AddComment, contentDescription = null, tint = PrimaryBlue) },
+                            onClick = {
+                                menuExpanded = false
+                                onNewChatClick()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New Group") },
+                            leadingIcon = { Icon(Icons.Filled.GroupAdd, contentDescription = null, tint = PrimaryBlue) },
+                            onClick = {
+                                menuExpanded = false
+                                onCreateGroupClick()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Call History") },
+                            leadingIcon = { Icon(Icons.Filled.Call, contentDescription = null, tint = PrimaryBlue) },
+                            onClick = {
+                                menuExpanded = false
+                                onCallsClick()
+                            }
+                        )
+                    }
+                }
             }
+            HorizontalDivider(
+                thickness = 0.7.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            )
         }
     }
 }
 
 @Composable
 private fun ChatsListBody(
+    horizontalPadding: Dp = 16.dp,
     showSearchBar: Boolean,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
@@ -307,61 +425,90 @@ private fun ChatsListBody(
     selectedConversationId: String?,
     state: LoyalChatUiState,
     onConversationClick: (String) -> Unit,
-    onNewChatClick: () -> Unit
+    onNewChatClick: () -> Unit,
+    onRefresh: () -> Unit = {}
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (showSearchBar) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
+        AnimatedVisibility(visible = showSearchBar) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPadding, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 LoyalSearchBar(
                     query = searchQuery,
                     onQueryChange = onSearchChange,
                     placeholder = "Search chats...",
                     testTag = "chats_search_bar"
                 )
+                CategoryTabs(
+                    items = ChatFilterTab.entries,
+                    selectedItem = selectedFilter,
+                    labelProvider = { it.label },
+                    onSelect = onSelectFilter
+                )
             }
-
-            CategoryTabs(
-                items = ChatFilterTab.entries,
-                selectedItem = selectedFilter,
-                labelProvider = { it.label },
-                onSelect = onSelectFilter
-            )
         }
 
-        if (state.isLoadingInitial && state.conversations.isEmpty()) {
-            LoadingPlaceholder()
-        } else if (conversations.isEmpty()) {
-            EmptyState(
-                icon = Icons.Filled.ChatBubbleOutline,
-                title = "No conversations match",
-                subtitle = "Try another filter tab or start a new conversation with friends.",
-                actionLabel = "Start New Chat",
-                onActionClick = onNewChatClick
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(conversations, key = { it.id }) { conv ->
-                    val contact = conv.primaryUserId?.let { id ->
-                        state.users.find { it.id == id }
+        if (!showSearchBar && selectedFilter != ChatFilterTab.ALL) {
+            Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 6.dp)) {
+                CategoryTabs(
+                    items = ChatFilterTab.entries,
+                    selectedItem = selectedFilter,
+                    labelProvider = { it.label },
+                    onSelect = onSelectFilter
+                )
+            }
+        }
+
+        LoyalPullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
+            if (state.isLoadingInitial && state.conversations.isEmpty()) {
+                LoadingPlaceholder()
+            } else if (conversations.isEmpty()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 24.dp),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    item {
+                        EmptyState(
+                            icon = Icons.Filled.ChatBubbleOutline,
+                            title = "No conversations match",
+                            subtitle = "Try another filter tab or start a new conversation with friends.",
+                            actionLabel = "Start New Chat",
+                            onActionClick = onNewChatClick
+                        )
                     }
-                    ChatListItem(
-                        conversation = conv,
-                        photoRes = contact?.photoRes,
-                        avatarUrl = contact?.avatarUrl ?: conv.avatarUrl,
-                        isSelected = conv.id == selectedConversationId,
-                        onClick = { onConversationClick(conv.id) }
-                    )
                 }
-                item { Spacer(Modifier.height(16.dp)) }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 88.dp)
+                ) {
+                    itemsIndexed(conversations, key = { _, it -> it.id }) { idx, conv ->
+                        val contact = conv.primaryUserId?.let { id ->
+                            state.users.find { it.id == id }
+                        }
+                        ChatListItem(
+                            conversation = conv,
+                            photoRes = contact?.photoRes,
+                            avatarUrl = contact?.avatarUrl ?: conv.avatarUrl,
+                            isSelected = conv.id == selectedConversationId,
+                            typingUsers = state.typingUsersByConversation[conv.id].orEmpty(),
+                            showDivider = idx < conversations.lastIndex,
+                            onClick = { onConversationClick(conv.id) }
+                        )
+                    }
+                }
             }
         }
     }

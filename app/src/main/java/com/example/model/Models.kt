@@ -85,10 +85,23 @@ data class ParsedAttachmentMeta(
     val durationLabel: String? = null,
     val stickerId: String? = null,
     val stickerPack: String? = null,
-    val stickerLabel: String? = null
-)
+    val stickerLabel: String? = null,
+    val callType: String? = null,
+    val callStatus: String? = null
+) {
+    val isCallEvent: Boolean
+        get() = mimeType == ChatAttachmentMeta.CALL_EVENT_MIME
+}
 
 object ChatAttachmentMeta {
+    const val CALL_EVENT_MIME = "application/x-loyalchat-call"
+
+    fun encodeCallEvent(callType: CallType, status: String): String {
+        val typeValue = if (callType == CallType.VIDEO) "video" else "voice"
+        val cleanStatus = status.lowercase().trim().ifBlank { "missed" }
+        return "$CALL_EVENT_MIME;call_type=$typeValue;call_status=$cleanStatus"
+    }
+
     fun encode(
         mimeType: String,
         fileName: String? = null,
@@ -118,6 +131,8 @@ object ChatAttachmentMeta {
         var stickerId: String? = null
         var stickerPack: String? = null
         var stickerLabel: String? = null
+        var callType: String? = null
+        var callStatus: String? = null
         segments.drop(1).forEach { seg ->
             val eq = seg.indexOf('=')
             if (eq > 0) {
@@ -130,6 +145,8 @@ object ChatAttachmentMeta {
                     "id" -> stickerId = value
                     "pack" -> stickerPack = value
                     "label" -> stickerLabel = value
+                    "call_type" -> callType = value.lowercase()
+                    "call_status" -> callStatus = value.lowercase()
                 }
             }
         }
@@ -140,7 +157,9 @@ object ChatAttachmentMeta {
             durationLabel = durationLabel,
             stickerId = stickerId,
             stickerPack = stickerPack,
-            stickerLabel = stickerLabel
+            stickerLabel = stickerLabel,
+            callType = callType,
+            callStatus = callStatus
         )
     }
 

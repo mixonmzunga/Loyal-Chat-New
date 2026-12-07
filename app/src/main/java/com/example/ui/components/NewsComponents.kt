@@ -106,15 +106,14 @@ fun NewsPostCard(
     }
 
     Surface(
+        onClick = onPostClick,
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onPostClick)
             .testTag("news_post_${post.id}"),
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 1.dp
+        shadowElevation = 2.dp
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             // Author Header
@@ -436,107 +435,19 @@ fun NewsPostCard(
                 PostVisualType.NONE -> Unit
             }
 
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(Modifier.height(6.dp))
-
-            // Actions Bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onLikeClick)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                        .testTag("like_button_${post.id}")
-                ) {
-                    Icon(
-                        imageVector = if (post.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = "Like",
-                        tint = if (post.isLiked) MissedCallRed else SecondaryText,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = post.likesCount.toString(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (post.isLiked) MissedCallRed else SecondaryText
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onCommentClick)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ChatBubbleOutline,
-                        contentDescription = "Comments",
-                        tint = SecondaryText,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = post.commentsCount.toString(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = SecondaryText
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onShareClick)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Share,
-                        contentDescription = "Share",
-                        tint = SecondaryText,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = post.sharesCount.toString(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = SecondaryText
-                    )
-                }
-
-                IconButton(
-                    onClick = onSaveClick,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = if (post.isSaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                        contentDescription = "Save post",
-                        tint = if (post.isSaved) PrimaryBlue else SecondaryText,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            if (post.commentsCount > 0 && onViewCommentsClick != null) {
-                Text(
-                    text = if (post.commentsCount == 1) "View 1 comment" else "View all ${post.commentsCount} comments",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = SecondaryText,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onViewCommentsClick)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                        .testTag("view_comments_${post.id}")
-                )
-            }
+            PostEngagementFooter(
+                postId = post.id,
+                likesCount = post.likesCount,
+                commentsCount = post.commentsCount,
+                sharesCount = post.sharesCount,
+                isLiked = post.isLiked,
+                isSaved = post.isSaved,
+                onLikeClick = onLikeClick,
+                onCommentClick = onCommentClick,
+                onViewCommentsClick = onViewCommentsClick ?: onPostClick,
+                onShareClick = onShareClick,
+                onSaveClick = onSaveClick
+            )
         }
     }
 }
@@ -552,130 +463,17 @@ fun CommentCard(
     onEditClick: (() -> Unit)? = null,
     onDeleteClick: (() -> Unit)? = null
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            ProfileAvatar(
-                name = comment.authorName,
-                size = 38.dp,
-                photoRes = author?.photoRes,
-                avatarUrl = author?.avatarUrl,
-                isOnline = author?.isOnline ?: false,
-                colorStart = author?.avatarColorStart ?: PrimaryBlue,
-                colorEnd = author?.avatarColorEnd ?: SkyBlue
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = comment.authorName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = comment.timestamp + if (comment.isEdited) " • Edited" else "",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SecondaryText
-                    )
-                }
-                if (comment.replyToName != null) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Replying to ${comment.replyToName}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = PrimaryBlue
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = comment.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onLikeClick)
-                            .padding(vertical = 2.dp, horizontal = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (comment.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            contentDescription = "Like comment",
-                            tint = if (comment.isLiked) MissedCallRed else SecondaryText,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = comment.likesCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (comment.isLiked) MissedCallRed else SecondaryText
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onReplyClick)
-                            .padding(vertical = 2.dp, horizontal = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Reply,
-                            contentDescription = "Reply",
-                            tint = PrimaryBlue,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Reply",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PrimaryBlue
-                        )
-                    }
-                    if (isOwnComment && onEditClick != null) {
-                        Text(
-                            text = "Edit",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PrimaryBlue,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onEditClick)
-                                .padding(vertical = 2.dp, horizontal = 4.dp)
-                        )
-                    }
-                    if (isOwnComment && onDeleteClick != null) {
-                        Text(
-                            text = "Delete",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MissedCallRed,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onDeleteClick)
-                                .padding(vertical = 2.dp, horizontal = 4.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
+    SocialCommentBubble(
+        comment = comment,
+        author = author,
+        onLikeClick = onLikeClick,
+        onReplyClick = onReplyClick,
+        modifier = modifier,
+        isReply = !comment.parentCommentId.isNullOrBlank(),
+        isOwnComment = isOwnComment,
+        onEditClick = onEditClick,
+        onDeleteClick = onDeleteClick
+    )
 }
 
 @Composable

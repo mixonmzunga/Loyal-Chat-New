@@ -8,6 +8,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,9 +19,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -84,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -93,12 +98,18 @@ import com.example.R
 import com.example.audio.VoiceNotePlayer
 import com.example.audio.VoiceNoteRecorder
 import com.example.backend.services.UploadService
+import com.example.model.CallType
+import com.example.model.ChatAttachmentMeta
 import com.example.model.ChatConversation
 import com.example.model.ChatMessage
 import com.example.model.UserProfile
 import com.example.state.LoyalChatUiState
 import com.example.ui.components.AppHeader
+import com.example.ui.components.ChatDoodleWallpaper
+import com.example.ui.components.ChatHeaderVerticalWaveGradient
 import com.example.ui.components.ChatImageViewerDialog
+import com.example.ui.components.ChatOnlineGreen
+import com.example.ui.components.curvedWaveHeaderShape
 import com.example.ui.components.ChatMediaPreviewEditorDialog
 import com.example.ui.components.ChatPhotoStackBubble
 import com.example.ui.components.ChatTimelineItem
@@ -121,6 +132,7 @@ import com.example.ui.components.MessageComposer
 import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.SettingsItem
 import com.example.ui.components.SettingsToggleItem
+import com.example.ui.components.TypingIndicatorBubble
 import com.example.ui.components.UserProfileHeader
 import com.example.ui.theme.BorderBlue
 import com.example.ui.theme.DeepNavy
@@ -159,19 +171,22 @@ fun IndividualOrGroupChatScreen(
     onOpenGroupInfo: (String) -> Unit,
     onOpenSharedMedia: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onToggleMute: () -> Unit
+    onToggleMute: () -> Unit,
+    onTypingChange: (Boolean) -> Unit = {}
 ) {
     val conversation = state.conversations.find { it.id == conversationId }
     val messages = state.messagesByConversation[conversationId].orEmpty()
 
     LoyalChatAppBackground(isDarkTheme = state.appearancePrefs.darkMode) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
+            modifier = Modifier.fillMaxSize()
         ) {
             if (conversation == null) {
-                Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                ) {
                     AppHeader(title = "Conversation", onBackClick = onBackClick)
                     if (state.isLoadingInitial) {
                         LoadingPlaceholder()
@@ -216,7 +231,8 @@ fun IndividualOrGroupChatScreen(
                     },
                     onOpenSharedMedia = onOpenSharedMedia,
                     onToggleFavorite = onToggleFavorite,
-                    onToggleMute = onToggleMute
+                    onToggleMute = onToggleMute,
+                    onTypingChange = onTypingChange
                 )
             }
         }
@@ -251,7 +267,8 @@ fun ChatConversationPane(
     onHeaderDetailsClick: () -> Unit,
     onOpenSharedMedia: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onToggleMute: () -> Unit
+    onToggleMute: () -> Unit,
+    onTypingChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -279,6 +296,7 @@ fun ChatConversationPane(
 
     DisposableEffect(conversation.id) {
         onDispose {
+            onTypingChange(false)
             recorder.release()
             voicePlayer.stop()
         }
@@ -359,138 +377,229 @@ fun ChatConversationPane(
         }
     }
 
-    LaunchedEffect(timelineItems.size) {
-        if (timelineItems.isNotEmpty()) {
-            listState.animateScrollToItem(timelineItems.lastIndex)
+    val typingUsers = state.typingUsersByConversation[conversation.id].orEmpty()
+
+    LaunchedEffect(timelineItems.size, typingUsers.isNotEmpty()) {
+        val total = timelineItems.size + if (typingUsers.isNotEmpty()) 1 else 0
+        if (total > 0) {
+            listState.animateScrollToItem((total - 1).coerceAtLeast(0))
         }
     }
 
     val contactUser = conversation.primaryUserId?.let { id ->
         state.users.find { it.id == id }
     }
+    val isPeerOnline = contactUser?.isOnline ?: conversation.isOnline
+    val onlineGroupMembersCount = remember(conversation.isGroup, conversation.participantIds, state.users) {
+        if (!conversation.isGroup) 0
+        else state.users.count { it.id in conversation.participantIds && it.isOnline }
+    }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Conversation Header
-        Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            shadowElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
+    Box(modifier = Modifier.fillMaxSize()) {
+        ChatDoodleWallpaper(
+            isDarkTheme = state.appearancePrefs.darkMode,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Curved vibrant blue wave conversation header bleeding behind status bar
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .clip(curvedWaveHeaderShape(26f))
+                    .background(ChatHeaderVerticalWaveGradient)
+                    .statusBarsPadding()
             ) {
-                if (showBackButton) {
-                    IconButton(
-                        onClick = onBackClick,
-                        modifier = Modifier.testTag("chat_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                } else {
-                    Spacer(Modifier.width(8.dp))
-                }
-
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onHeaderDetailsClick)
-                        .padding(4.dp),
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ProfileAvatar(
-                        name = conversation.title,
-                        size = 42.dp,
-                        photoRes = contactUser?.photoRes,
-                        avatarUrl = contactUser?.avatarUrl ?: conversation.avatarUrl,
-                        isOnline = conversation.isOnline,
-                        isGroup = conversation.isGroup,
-                        colorStart = conversation.avatarColorStart,
-                        colorEnd = conversation.avatarColorEnd
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = conversation.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = conversation.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (conversation.isOnline && !conversation.isGroup) PrimaryBlue else SecondaryText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (showBackButton) {
+                        IconButton(
+                            onClick = onBackClick,
+                            modifier = Modifier.testTag("chat_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = PureWhite
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.width(12.dp))
                     }
-                }
 
-                IconButton(
-                    onClick = onVoiceCallClick,
-                    modifier = Modifier.testTag("chat_voice_call_button")
-                ) {
-                    Icon(Icons.Filled.Call, contentDescription = "Voice Call", tint = PrimaryBlue)
-                }
-                IconButton(
-                    onClick = onVideoCallClick,
-                    modifier = Modifier.testTag("chat_video_call_button")
-                ) {
-                    Icon(Icons.Filled.Videocam, contentDescription = "Video Call", tint = PrimaryBlue)
-                }
-
-                Box {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(
-                            Icons.Filled.MoreVert,
-                            contentDescription = "More options",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onHeaderDetailsClick)
+                            .padding(vertical = 2.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(if (conversation.isGroup) "Group Info" else "Contact Details") },
-                            onClick = {
-                                menuExpanded = false
-                                onHeaderDetailsClick()
+                        Box(
+                            modifier = Modifier
+                                .border(1.5.dp, PureWhite.copy(alpha = 0.88f), CircleShape)
+                                .padding(1.5.dp)
+                        ) {
+                            ProfileAvatar(
+                                name = conversation.title,
+                                size = 44.dp,
+                                photoRes = contactUser?.photoRes,
+                                avatarUrl = contactUser?.avatarUrl ?: conversation.avatarUrl,
+                                isOnline = if (conversation.isGroup) onlineGroupMembersCount > 0 else isPeerOnline,
+                                isGroup = conversation.isGroup,
+                                colorStart = conversation.avatarColorStart,
+                                colorEnd = conversation.avatarColorEnd
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = conversation.title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = PureWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val statusDotColor: Color?
+                            val statusText: String
+                            val isStatusBold: Boolean
+
+                            when {
+                                typingUsers.isNotEmpty() -> {
+                                    statusDotColor = Color(0xFFB3E5FC)
+                                    statusText = when {
+                                        !conversation.isGroup -> "typing..."
+                                        typingUsers.size == 1 -> "${typingUsers.first().substringBefore(" ")} is typing..."
+                                        else -> "${typingUsers.size} people are typing..."
+                                    }
+                                    isStatusBold = true
+                                }
+                                !conversation.isGroup && isPeerOnline -> {
+                                    statusDotColor = null
+                                    statusText = "Online"
+                                    isStatusBold = false
+                                }
+                                !conversation.isGroup -> {
+                                    statusDotColor = null
+                                    val lastSeenRaw = (contactUser?.lastSeen ?: conversation.subtitle).trim()
+                                    statusText = when {
+                                        lastSeenRaw.isBlank() ||
+                                            lastSeenRaw.equals("Online", ignoreCase = true) ||
+                                            lastSeenRaw.equals("Recently", ignoreCase = true) -> "Offline"
+                                        lastSeenRaw.startsWith("Offline", ignoreCase = true) -> lastSeenRaw
+                                        else -> "Offline • $lastSeenRaw"
+                                    }
+                                    isStatusBold = false
+                                }
+                                else -> {
+                                    statusDotColor = if (onlineGroupMembersCount > 0) ChatOnlineGreen else null
+                                    statusText = if (onlineGroupMembersCount > 0) {
+                                        "$onlineGroupMembersCount online • ${conversation.subtitle}"
+                                    } else {
+                                        conversation.subtitle
+                                    }
+                                    isStatusBold = onlineGroupMembersCount > 0
+                                }
                             }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Shared Media") },
-                            onClick = {
-                                menuExpanded = false
-                                onOpenSharedMedia()
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (statusDotColor != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor)
+                                    )
+                                }
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    color = PureWhite.copy(alpha = if (typingUsers.isNotEmpty() || isPeerOnline) 0.96f else 0.82f),
+                                    fontWeight = if (isStatusBold) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onVideoCallClick,
+                        modifier = Modifier.testTag("chat_video_call_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.Videocam,
+                            contentDescription = "Video Call",
+                            tint = PureWhite,
+                            modifier = Modifier.size(25.dp)
                         )
-                        DropdownMenuItem(
-                            text = { Text(if (conversation.isFavorite) "Remove Favorite" else "Mark Favorite") },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleFavorite()
-                            }
+                    }
+                    IconButton(
+                        onClick = onVoiceCallClick,
+                        modifier = Modifier.testTag("chat_voice_call_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.Call,
+                            contentDescription = "Voice Call",
+                            tint = PureWhite,
+                            modifier = Modifier.size(22.dp)
                         )
-                        DropdownMenuItem(
-                            text = { Text(if (conversation.isMuted) "Unmute Notifications" else "Mute Notifications") },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleMute()
-                            }
-                        )
+                    }
+
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = "More options",
+                                tint = PureWhite
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (conversation.isGroup) "Group Info" else "Contact Details") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onHeaderDetailsClick()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Shared Media") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenSharedMedia()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (conversation.isFavorite) "Remove Favorite" else "Mark Favorite") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onToggleFavorite()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (conversation.isMuted) "Unmute Notifications" else "Mute Notifications") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onToggleMute()
+                                }
+                            )
+                        }
                     }
                 }
             }
-        }
 
         // Group member preview strip
         if (conversation.isGroup) {
@@ -629,7 +738,14 @@ fun ChatConversationPane(
                                     editingTarget = null
                                     replyTarget = msg
                                 },
-                                onEditClick = if (msg.isFromMe && !msg.isVoiceNote && msg.stickerId == null && msg.attachmentUrl == null && !msg.isDeleted) {
+                                onEditClick = if (
+                                    msg.isFromMe &&
+                                    !msg.isVoiceNote &&
+                                    msg.stickerId == null &&
+                                    msg.attachmentUrl == null &&
+                                    !ChatAttachmentMeta.parse(msg.attachmentType).isCallEvent &&
+                                    !msg.isDeleted
+                                ) {
                                     {
                                         replyTarget = null
                                         editingTarget = msg
@@ -642,10 +758,22 @@ fun ChatConversationPane(
                                 onRetryClick = if (msg.sendFailed) {
                                     { onRetryMessage(msg) }
                                 } else null,
-                                onForwardClick = { forwardTargetMessage = msg }
+                                onForwardClick = { forwardTargetMessage = msg },
+                                onCallBackClick = { callType ->
+                                    if (callType == CallType.VIDEO) onVideoCallClick() else onVoiceCallClick()
+                                }
                             )
                         }
                     }
+                }
+            }
+
+            if (typingUsers.isNotEmpty()) {
+                item(key = "typing_indicator_bubble") {
+                    TypingIndicatorBubble(
+                        typingUsers = typingUsers,
+                        isGroup = conversation.isGroup
+                    )
                 }
             }
         }
@@ -653,8 +781,12 @@ fun ChatConversationPane(
         // Composer with Emoji/Sticker panel + Real Voice Recorder & Listen-Before-Sending Preview
         MessageComposer(
             text = draftText,
-            onTextChange = { draftText = it },
+            onTextChange = { updated ->
+                draftText = updated
+                onTypingChange(updated.isNotBlank())
+            },
             onSendClick = {
+                onTypingChange(false)
                 val edit = editingTarget
                 if (edit != null) {
                     onEditMessage(edit.id, draftText)
@@ -719,8 +851,17 @@ fun ChatConversationPane(
                 editingTarget = null
                 replyTarget = null
             },
-            isSending = state.isSendingMessage
+            onCameraClick = {
+                multiPhotoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            isSending = state.isSendingMessage,
+            modifier = Modifier
+                .navigationBarsPadding()
+                .imePadding()
         )
+        }
     }
 
     if (showAttachmentSheet) {
@@ -1025,78 +1166,6 @@ private fun AttachmentShareTile(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
-        }
-    }
-}
-
-@Composable
-fun NewChatScreen(
-    state: LoyalChatUiState,
-    onBackClick: () -> Unit,
-    onSelectUser: (UserProfile) -> Unit,
-    onCreateGroupClick: () -> Unit
-) {
-    var query by remember { mutableStateOf("") }
-    val filteredUsers = remember(state.users, query) {
-        state.users.filter { !it.isBrand }.filter {
-            query.isBlank() || it.fullName.contains(query, ignoreCase = true) ||
-                it.username.contains(query, ignoreCase = true)
-        }
-    }
-
-    LoyalChatAppBackground(isDarkTheme = state.appearancePrefs.darkMode) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-        ) {
-            AppHeader(
-                title = "New Chat",
-                subtitle = "Select a contact to message",
-                onBackClick = onBackClick
-            )
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item {
-                    LoyalSearchBar(
-                        query = query,
-                        onQueryChange = { query = it },
-                        placeholder = "Search contacts..."
-                    )
-                }
-                item {
-                    SettingsItem(
-                        icon = Icons.Filled.GroupAdd,
-                        title = "Create New Group",
-                        subtitle = "Start a group chat with multiple friends",
-                        onClick = onCreateGroupClick
-                    )
-                }
-                if (state.isLoadingInitial && state.users.isEmpty()) {
-                    item { LoadingPlaceholder() }
-                } else if (filteredUsers.isEmpty()) {
-                    item {
-                        EmptyState(
-                            icon = Icons.Filled.Groups,
-                            title = "No contacts found",
-                            subtitle = if (query.isBlank()) "Contacts will appear as more people join LoyalChat." else "Try another search query."
-                        )
-                    }
-                } else {
-                    items(filteredUsers, key = { it.id }) { user ->
-                        ContactCard(
-                            user = user,
-                            onProfileClick = { onSelectUser(user) },
-                            onActionClick = { onSelectUser(user) },
-                            actionLabel = "Message",
-                            isActionPrimary = true
-                        )
-                    }
-                }
-            }
         }
     }
 }

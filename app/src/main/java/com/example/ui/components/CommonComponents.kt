@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,8 +25,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -50,10 +53,16 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -286,7 +295,7 @@ fun GradientButton(
                     brush = if (enabled) LoyalChatPrimaryGradient else SolidColor(BorderBlue),
                     shape = RoundedCornerShape(16.dp)
                 )
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
@@ -298,15 +307,17 @@ fun GradientButton(
                         imageVector = leadingIcon,
                         contentDescription = null,
                         tint = PureWhite,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(7.dp))
                 }
                 Text(
                     text = text,
                     color = if (enabled) PureWhite else SecondaryText,
                     style = MaterialTheme.typography.labelLarge,
-                    fontSize = 15.sp
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (trailingIcon != null) {
                     Spacer(Modifier.width(8.dp))
@@ -439,53 +450,59 @@ fun AppHeader(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-        shadowElevation = 1.dp
+        color = MaterialTheme.colorScheme.background,
+        shadowElevation = 0.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (onBackClick != null) {
-                IconButton(
-                    onClick = onBackClick,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("header_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onBackClick != null) {
+                    IconButton(
+                        onClick = onBackClick,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("header_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.width(10.dp))
                 }
-            } else {
-                Spacer(Modifier.width(8.dp))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!subtitle.isNullOrBlank()) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SecondaryText,
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    content = actions
+                )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                content = actions
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
             )
         }
     }
@@ -498,67 +515,107 @@ fun LoyalChatBottomBar(
     onSelectTab: (MainTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = MaterialTheme.colorScheme.background.red < 0.2f
+    val inactiveTint = if (isDark) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f)
+    } else {
+        Color(0xFF476A8F)
+    }
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .shadow(10.dp, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        tonalElevation = 0.dp,
+        shadowElevation = 4.dp
     ) {
-        NavigationBar(
-            containerColor = Color.Transparent,
-            tonalElevation = 0.dp,
-            modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
         ) {
-            MainTab.entries.forEach { tab ->
-                val selected = tab == currentTab
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = { onSelectTab(tab) },
-                    modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
-                    icon = {
-                        if (tab == MainTab.CHATS && unreadChatsCount > 0) {
-                            BadgedBox(
-                                badge = {
-                                    Badge(
-                                        containerColor = PrimaryBlue,
-                                        contentColor = PureWhite
-                                    ) {
-                                        Text(
-                                            text = if (unreadChatsCount > 9) "9+" else unreadChatsCount.toString(),
-                                            fontSize = 10.sp
-                                        )
+            HorizontalDivider(
+                thickness = 0.6.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 62.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val isNarrow = maxWidth < 340.dp
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MainTab.entries.forEach { tab ->
+                        val selected = tab == currentTab
+                        val contentColor = if (selected) PrimaryBlue else inactiveTint
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectTab(tab) }
+                                .padding(top = 4.dp, bottom = 2.dp)
+                                .testTag("nav_${tab.name.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            if (tab == MainTab.CHATS && unreadChatsCount > 0) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(
+                                            containerColor = PrimaryBlue,
+                                            contentColor = PureWhite
+                                        ) {
+                                            Text(
+                                                text = if (unreadChatsCount > 9) "9+" else unreadChatsCount.toString(),
+                                                fontSize = 9.5.sp,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
+                                ) {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(24.dp)
+                                    )
                                 }
-                            ) {
+                            } else {
                                 Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.label
+                                    contentDescription = tab.label,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
-                        } else {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = if (isNarrow) 10.5.sp else 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = contentColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .width(34.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) PrimaryBlue else Color.Transparent)
                             )
                         }
-                    },
-                    label = {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = PrimaryBlue,
-                        selectedTextColor = PrimaryBlue,
-                        indicatorColor = SoftBlueTint,
-                        unselectedIconColor = SecondaryText,
-                        unselectedTextColor = SecondaryText
-                    )
-                )
+                    }
+                }
             }
         }
     }
@@ -571,59 +628,81 @@ fun LoyalChatNavRail(
     onSelectTab: (MainTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    NavigationRail(
-        modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.surface,
-        header = {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(vertical = 12.dp)
-            ) {
-                LoyalChatLogo(size = 40.dp)
-            }
-        }
-    ) {
-        MainTab.entries.forEach { tab ->
-            val selected = tab == currentTab
-            NavigationRailItem(
-                selected = selected,
-                onClick = { onSelectTab(tab) },
-                icon = {
-                    if (tab == MainTab.CHATS && unreadChatsCount > 0) {
-                        BadgedBox(
-                            badge = {
-                                Badge(containerColor = PrimaryBlue, contentColor = PureWhite) {
-                                    Text(unreadChatsCount.toString(), fontSize = 10.sp)
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label
-                        )
+    BoxWithConstraints(modifier = modifier) {
+        val isShortHeight = maxHeight < 460.dp
+        NavigationRail(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.surface,
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            header = {
+                if (!isShortHeight) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
+                    ) {
+                        LoyalChatLogo(size = 38.dp)
                     }
-                },
-                label = {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                }
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = if (isShortHeight) 4.dp else 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isShortHeight) 2.dp else 6.dp)
+            ) {
+                MainTab.entries.forEach { tab ->
+                    val selected = tab == currentTab
+                    NavigationRailItem(
+                        selected = selected,
+                        onClick = { onSelectTab(tab) },
+                        modifier = Modifier.testTag("nav_rail_${tab.name.lowercase()}"),
+                        icon = {
+                            if (tab == MainTab.CHATS && unreadChatsCount > 0) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(containerColor = PrimaryBlue, contentColor = PureWhite) {
+                                            Text(
+                                                text = if (unreadChatsCount > 9) "9+" else unreadChatsCount.toString(),
+                                                fontSize = 10.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label
+                                )
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = NavigationRailItemDefaults.colors(
+                            selectedIconColor = PrimaryBlue,
+                            selectedTextColor = PrimaryBlue,
+                            indicatorColor = SoftBlueTint,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                        )
                     )
-                },
-                colors = NavigationRailItemDefaults.colors(
-                    selectedIconColor = PrimaryBlue,
-                    selectedTextColor = PrimaryBlue,
-                    indicatorColor = SoftBlueTint,
-                    unselectedIconColor = SecondaryText,
-                    unselectedTextColor = SecondaryText
-                )
-            )
+                }
+            }
         }
     }
 }
@@ -822,3 +901,31 @@ fun InlineLoadingFooter(
         )
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LoyalPullToRefreshBox(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val refreshState = rememberPullToRefreshState()
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        state = refreshState,
+        modifier = modifier,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = refreshState,
+                isRefreshing = isRefreshing,
+                containerColor = MaterialTheme.colorScheme.surface,
+                color = PrimaryBlue,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        },
+        content = content
+    )
+}
+

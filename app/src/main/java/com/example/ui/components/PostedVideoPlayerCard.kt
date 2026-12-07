@@ -607,10 +607,12 @@ fun PostedVideoPlayerCard(
                         .height(28.dp)
                         .padding(horizontal = 4.dp)
                 )
+                val remainingMs = (durationMs - if (isDragging) (dragFrac * durationMs).toLong() else positionMs).coerceAtLeast(0L)
                 Text(
-                    text = durText ?: "0:00",
-                    color = PureWhite.copy(alpha = 0.85f),
-                    fontSize = 11.sp
+                    text = if (durationMs > 0L) "-${formatDurationMs(remainingMs)}" else (durText ?: "0:00"),
+                    color = PureWhite.copy(alpha = 0.92f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
                 )
                 IconButton(
                     onClick = { isMuted = !isMuted },

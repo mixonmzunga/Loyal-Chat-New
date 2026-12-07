@@ -115,6 +115,10 @@ class ChatAndMessagingService(
                 latestMsg == null -> if (isGroup) "Group conversation ready" else "Start a conversation"
                 SupabaseRowMapper.asStr(latestMsg, "deleted_at") != null -> "Message deleted"
                 msgType == "voice_note" -> "Voice message" + (attachMeta.durationLabel?.let { " ($it)" } ?: "")
+                attachMeta.isCallEvent -> {
+                    val labelType = if (attachMeta.callType == "video") "video call" else "voice call"
+                    if (attachMeta.callStatus == "declined") "Declined $labelType" else "Missed $labelType"
+                }
                 attachMeta.stickerId != null -> "Sticker" + (attachMeta.stickerLabel?.let { " • $it" } ?: "")
                 msgType == "file" -> attachMeta.fileName?.let { "Document • $it" } ?: "Document"
                 !SupabaseRowMapper.asStr(latestMsg, "content").isNullOrBlank() ->

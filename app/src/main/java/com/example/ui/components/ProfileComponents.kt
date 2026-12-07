@@ -8,7 +8,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.model.UserProfile
@@ -54,6 +59,7 @@ import com.example.ui.theme.SecondaryText
 import com.example.ui.theme.SkyBlue
 import com.example.ui.theme.SoftBlueTint
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UserProfileHeader(
     user: UserProfile,
@@ -74,6 +80,11 @@ fun UserProfileHeader(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 2.dp
     ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val coverHeight = (maxWidth * 0.36f).coerceIn(120.dp, 190.dp)
+            val avatarSize = if (maxWidth < 340.dp) 82.dp else if (maxWidth >= 560.dp) 108.dp else 96.dp
+            val avatarTopOffset = coverHeight - (avatarSize / 2)
+
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (!coverImageUrl.isNullOrBlank()) {
@@ -83,7 +94,7 @@ fun UserProfileHeader(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp)
+                            .height(coverHeight)
                     )
                 } else {
                     Image(
@@ -92,13 +103,13 @@ fun UserProfileHeader(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp)
+                            .height(coverHeight)
                     )
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(coverHeight)
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
@@ -110,12 +121,12 @@ fun UserProfileHeader(
                 )
                 Box(
                     modifier = Modifier
-                        .padding(top = 92.dp)
+                        .padding(top = avatarTopOffset)
                         .align(Alignment.TopCenter)
                 ) {
                     ProfileAvatar(
                         name = user.fullName,
-                        size = 96.dp,
+                        size = avatarSize,
                         photoRes = user.photoRes,
                         avatarUrl = user.avatarUrl,
                         isOnline = user.isOnline,
@@ -132,13 +143,18 @@ fun UserProfileHeader(
             Spacer(Modifier.height(10.dp))
 
             Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
                 Text(
                     text = user.fullName,
                     style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 if (user.isVerified) {
                     Spacer(Modifier.width(6.dp))
@@ -149,33 +165,55 @@ fun UserProfileHeader(
                 text = user.username,
                 style = MaterialTheme.typography.bodyMedium,
                 color = PrimaryBlue,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp)
             )
 
             Spacer(Modifier.height(6.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.Phone,
-                        contentDescription = null,
-                        tint = SecondaryText,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(user.phone, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                if (user.phone.isNotBlank() && !user.phone.startsWith("uid:")) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (user.phone.contains("@")) Icons.Filled.Email else Icons.Filled.Phone,
+                            contentDescription = null,
+                            tint = SecondaryText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = user.phone,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.LocationOn,
-                        contentDescription = null,
-                        tint = PrimaryBlue,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(user.location, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                if (user.location.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.LocationOn,
+                            contentDescription = null,
+                            tint = PrimaryBlue,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = user.location,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -258,6 +296,7 @@ fun UserProfileHeader(
                 }
             }
         }
+        }
     }
 }
 
@@ -331,13 +370,17 @@ fun SettingsItem(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = SecondaryText
+                        color = SecondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

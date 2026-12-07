@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -78,6 +79,8 @@ import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.QuickCommentDialog
 import com.example.ui.components.SettingsItem
 import com.example.ui.components.UserProfileHeader
+import com.example.ui.components.adaptiveGridColumns
+import com.example.ui.components.adaptiveHorizontalPadding
 import com.example.ui.theme.BorderBlue
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.LoyalChatAppBackground
@@ -123,17 +126,22 @@ fun ProfileScreen(
     val photos = remember(state.sharedMedia) { state.sharedMedia.filter { !it.isVideo } }
     val videos = remember(state.sharedMedia) { state.sharedMedia.filter { it.isVideo } }
 
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val hPad = adaptiveHorizontalPadding(maxWidth)
+        val stackQuickLinks = maxWidth < 380.dp
+        val mediaColumns = adaptiveGridColumns(maxWidth, minColumns = 2, maxColumns = 4)
+
     Column(modifier = Modifier.fillMaxSize()) {
         // Profile Header Bar
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            shadowElevation = 1.dp,
+            color = MaterialTheme.colorScheme.background,
+            shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = hPad, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -157,7 +165,7 @@ fun ProfileScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(horizontal = hPad, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
@@ -172,24 +180,44 @@ fun ProfileScreen(
             }
 
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    SettingsItem(
-                        icon = Icons.Filled.Bookmark,
-                        title = "Saved Posts",
-                        subtitle = "${state.newsPosts.count { it.isSaved }} saved",
-                        onClick = onOpenSavedPosts,
-                        modifier = Modifier.weight(1f)
-                    )
-                    SettingsItem(
-                        icon = Icons.Filled.PhotoLibrary,
-                        title = "Media Gallery",
-                        subtitle = "${state.sharedMedia.size} items",
-                        onClick = onOpenMediaGallery,
-                        modifier = Modifier.weight(1f)
-                    )
+                if (stackQuickLinks) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SettingsItem(
+                            icon = Icons.Filled.Bookmark,
+                            title = "Saved Posts",
+                            subtitle = "${state.newsPosts.count { it.isSaved }} saved",
+                            onClick = onOpenSavedPosts
+                        )
+                        SettingsItem(
+                            icon = Icons.Filled.PhotoLibrary,
+                            title = "Media Gallery",
+                            subtitle = "${state.sharedMedia.size} items",
+                            onClick = onOpenMediaGallery
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SettingsItem(
+                            icon = Icons.Filled.Bookmark,
+                            title = "Saved Posts",
+                            subtitle = "${state.newsPosts.count { it.isSaved }} saved",
+                            onClick = onOpenSavedPosts,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SettingsItem(
+                            icon = Icons.Filled.PhotoLibrary,
+                            title = "Media Gallery",
+                            subtitle = "${state.sharedMedia.size} items",
+                            onClick = onOpenMediaGallery,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
@@ -242,12 +270,12 @@ fun ProfileScreen(
                             )
                         }
                     } else {
-                        items(photos.chunked(2)) { pair ->
+                        items(photos.chunked(mediaColumns)) { rowItems ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                pair.forEach { item ->
+                                rowItems.forEach { item ->
                                     MediaTile(
                                         imageRes = item.imageRes,
                                         mediaUrl = item.mediaUrl,
@@ -258,7 +286,9 @@ fun ProfileScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
-                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                repeat((mediaColumns - rowItems.size).coerceAtLeast(0)) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -273,12 +303,12 @@ fun ProfileScreen(
                             )
                         }
                     } else {
-                        items(videos.chunked(2)) { pair ->
+                        items(videos.chunked(mediaColumns)) { rowItems ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                pair.forEach { item ->
+                                rowItems.forEach { item ->
                                     MediaTile(
                                         imageRes = item.imageRes,
                                         mediaUrl = item.mediaUrl,
@@ -289,13 +319,16 @@ fun ProfileScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
-                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                repeat((mediaColumns - rowItems.size).coerceAtLeast(0)) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
     }
 
     editingPost?.let { target ->

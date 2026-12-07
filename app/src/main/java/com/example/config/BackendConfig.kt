@@ -21,6 +21,23 @@ object BackendConfig {
             .takeIf { it.startsWith("https://") && !it.contains(CLAIM_PLACEHOLDER, ignoreCase = true) }
             .orEmpty()
 
+    private const val ADMIN_USER_PLACEHOLDER = "YOUR_SUPER_ADMIN_USERNAME"
+    private const val ADMIN_PASS_PLACEHOLDER = "YOUR_SUPER_ADMIN_PASSWORD"
+
+    val superAdminUsername: String
+        get() = readBuildConfigString("SUPER_ADMIN_USERNAME")
+            .trim()
+            .takeUnless { it.equals(ADMIN_USER_PLACEHOLDER, ignoreCase = true) }
+            .orEmpty()
+
+    val superAdminPassword: String
+        get() = readBuildConfigString("SUPER_ADMIN_PASSWORD")
+            .takeUnless { it.trim().equals(ADMIN_PASS_PLACEHOLDER, ignoreCase = true) }
+            .orEmpty()
+
+    val hasConfiguredAdminSecret: Boolean
+        get() = superAdminUsername.isNotBlank() && superAdminPassword.length >= 6
+
     val isSupabaseConfigured: Boolean
         get() {
             val url = supabaseUrl

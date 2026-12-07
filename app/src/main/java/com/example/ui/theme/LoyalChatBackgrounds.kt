@@ -123,8 +123,9 @@ fun LoyalChatWaveBackground(
 }
 
 /**
- * Subtle pale-blue layered background for main authenticated app screens
+ * Clean solid background for main authenticated app screens
  * (Home, Chats, Conversations, News, Profile, Settings).
+ * Pure solid white in light mode to let elevated white cards pop cleanly.
  */
 @Composable
 fun LoyalChatAppBackground(
@@ -132,45 +133,12 @@ fun LoyalChatAppBackground(
     isDarkTheme: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val bgColor = MaterialTheme.colorScheme.background
-    val topGlow = if (isDarkTheme) PrimaryBlue.copy(alpha = 0.14f) else SkyBlue.copy(alpha = 0.16f)
-    val bottomWave = if (isDarkTheme) PrimaryBlue.copy(alpha = 0.08f) else SoftBlueTint.copy(alpha = 0.75f)
+    val bgColor = if (isDarkTheme) MaterialTheme.colorScheme.background else PureWhite
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(bgColor)
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(topGlow, Color.Transparent),
-                    center = Offset(w * 0.88f, h * 0.05f),
-                    radius = w * 0.65f
-                ),
-                radius = w * 0.65f,
-                center = Offset(w * 0.88f, h * 0.05f)
-            )
-
-            val subtleWave = Path().apply {
-                moveTo(0f, h * 0.84f)
-                cubicTo(
-                    w * 0.3f, h * 0.78f,
-                    w * 0.72f, h * 0.91f,
-                    w, h * 0.83f
-                )
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
-            drawPath(
-                path = subtleWave,
-                color = bottomWave
-            )
-        }
-        content()
-    }
+            .background(bgColor),
+        content = content
+    )
 }

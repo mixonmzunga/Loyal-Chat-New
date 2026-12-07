@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.state.LoyalChatUiState
+import com.example.ui.components.AdaptiveContentContainer
 import com.example.ui.components.AppHeader
 import com.example.ui.components.CategoryTabs
 import com.example.ui.components.ChatListItem
@@ -69,35 +70,39 @@ fun NotificationsScreen(
                     }
                 }
             )
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                CategoryTabs(
-                    items = listOf(false, true),
-                    selectedItem = state.showUnreadNotificationsOnly,
-                    labelProvider = { if (it) "Unread" else "All" },
-                    onSelect = onSelectUnreadOnly
-                )
-            }
-            if (state.isLoadingInitial && state.notifications.isEmpty()) {
-                LoadingPlaceholder()
-            } else if (visibleNotifications.isEmpty()) {
-                EmptyState(
-                    icon = Icons.Filled.NotificationsNone,
-                    title = "All caught up!",
-                    subtitle = "You have no unread notifications right now."
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(visibleNotifications, key = { it.id }) { notif ->
-                        val actor = state.users.find { it.id == notif.userId }
-                        NotificationItem(
-                            notification = notif,
-                            actor = actor,
-                            onClick = { onNotificationClick(notif) }
+            AdaptiveContentContainer(maxWidth = 740.dp, modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        CategoryTabs(
+                            items = listOf(false, true),
+                            selectedItem = state.showUnreadNotificationsOnly,
+                            labelProvider = { if (it) "Unread" else "All" },
+                            onSelect = onSelectUnreadOnly
                         )
+                    }
+                    if (state.isLoadingInitial && state.notifications.isEmpty()) {
+                        LoadingPlaceholder()
+                    } else if (visibleNotifications.isEmpty()) {
+                        EmptyState(
+                            icon = Icons.Filled.NotificationsNone,
+                            title = "All caught up!",
+                            subtitle = "You have no unread notifications right now."
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(visibleNotifications, key = { it.id }) { notif ->
+                                val actor = state.users.find { it.id == notif.userId }
+                                NotificationItem(
+                                    notification = notif,
+                                    actor = actor,
+                                    onClick = { onNotificationClick(notif) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -179,38 +184,40 @@ fun SearchDiscoverScreen(
                 subtitle = "People, groups, news & trending topics",
                 onBackClick = onBackClick
             )
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                LoyalSearchBar(
-                    query = state.searchDiscoverQuery,
-                    onQueryChange = onSearchChange,
-                    placeholder = "Search people, groups, or news..."
-                )
-                CategoryTabs(
-                    items = DiscoverSectionTab.entries,
-                    selectedItem = selectedTab,
-                    labelProvider = { it.label },
-                    onSelect = { selectedTab = it }
-                )
-                if (state.isSearching) {
-                    InlineLoadingFooter(label = "Searching...")
-                }
-            }
+            AdaptiveContentContainer(maxWidth = 740.dp, modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LoyalSearchBar(
+                            query = state.searchDiscoverQuery,
+                            onQueryChange = onSearchChange,
+                            placeholder = "Search people, groups, or news..."
+                        )
+                        CategoryTabs(
+                            items = DiscoverSectionTab.entries,
+                            selectedItem = selectedTab,
+                            labelProvider = { it.label },
+                            onSelect = { selectedTab = it }
+                        )
+                        if (state.isSearching) {
+                            InlineLoadingFooter(label = "Searching...")
+                        }
+                    }
 
-            if (people.isEmpty() && groups.isEmpty() && posts.isEmpty() && topics.isEmpty() && !state.isSearching) {
-                EmptyState(
-                    icon = Icons.Filled.SearchOff,
-                    title = "No matching results",
-                    subtitle = "Try another keyword to discover people, groups, and trending posts."
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+                    if (people.isEmpty() && groups.isEmpty() && posts.isEmpty() && topics.isEmpty() && !state.isSearching) {
+                        EmptyState(
+                            icon = Icons.Filled.SearchOff,
+                            title = "No matching results",
+                            subtitle = "Try another keyword to discover people, groups, and trending posts."
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                     if ((selectedTab == DiscoverSectionTab.ALL || selectedTab == DiscoverSectionTab.PEOPLE) && people.isNotEmpty()) {
                         item {
                             Text(
@@ -287,6 +294,8 @@ fun SearchDiscoverScreen(
                         }
                     }
                 }
+            }
+            }
             }
         }
     }

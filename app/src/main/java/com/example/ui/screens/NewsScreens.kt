@@ -86,6 +86,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -95,7 +96,12 @@ import com.example.model.PostComment
 import com.example.state.LoyalChatUiState
 import com.example.ui.components.AppHeader
 import com.example.ui.components.CategoryTabs
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.example.ui.components.CommentCard
+import com.example.ui.components.CommentRepliesToggleRow
+import com.example.ui.components.CommentSortOrder
 import com.example.ui.components.ContactCard
 import com.example.ui.components.DeletePostConfirmDialog
 import com.example.ui.components.EditPostDialog
@@ -104,13 +110,17 @@ import com.example.ui.components.GradientButton
 import com.example.ui.components.InlineLoadingFooter
 import com.example.ui.components.LoadingPlaceholder
 import com.example.ui.components.LoyalErrorBanner
+import com.example.ui.components.LoyalPullToRefreshBox
 import com.example.ui.components.NewsPostCard
 import com.example.ui.components.PostEditRequest
 import com.example.ui.components.PostPhotoDraftGrid
 import com.example.ui.components.PostVideoPreviewCard
 import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.QuickCommentDialog
+import com.example.ui.components.SocialCommentBubble
+import com.example.ui.components.SocialCommentComposerBar
 import com.example.ui.components.TrendingTopicCard
+import com.example.ui.components.adaptiveHorizontalPadding
 import com.example.ui.theme.BorderBlue
 import com.example.ui.theme.LoyalChatAppBackground
 import com.example.ui.theme.LoyalChatPrimaryGradient
@@ -160,23 +170,29 @@ fun NewsFeedScreen(
     var commentingPost by remember { mutableStateOf<NewsPost?>(null) }
     var reportReason by remember { mutableStateOf("Spam or inappropriate content") }
 
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val hPad = adaptiveHorizontalPadding(maxWidth)
+        val isNarrow = maxWidth < 360.dp
+
     Column(modifier = Modifier.fillMaxSize()) {
         // News Header
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            shadowElevation = 1.dp,
+            color = MaterialTheme.colorScheme.background,
+            shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = hPad, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "News",
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = if (isNarrow) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = onRefreshFeed) {
@@ -193,7 +209,11 @@ fun NewsFeedScreen(
                         badge = {
                             if (state.unreadNotificationsCount > 0) {
                                 Badge(containerColor = PrimaryBlue, contentColor = PureWhite) {
-                                    Text(state.unreadNotificationsCount.toString(), fontSize = 10.sp)
+                                    Text(
+                                        text = if (state.unreadNotificationsCount > 9) "9+" else state.unreadNotificationsCount.toString(),
+                                        fontSize = 10.sp,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }
@@ -208,9 +228,14 @@ fun NewsFeedScreen(
             }
         }
 
+        LoyalPullToRefreshBox(
+            isRefreshing = state.isRefreshingFeed,
+            onRefresh = onRefreshFeed,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(horizontal = hPad, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
@@ -232,6 +257,7 @@ fun NewsFeedScreen(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shadowElevation = 2.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
@@ -331,6 +357,8 @@ fun NewsFeedScreen(
                 }
             }
         }
+        }
+    }
     }
 
     editingPost?.let { target ->
@@ -1055,12 +1083,55 @@ fun PostDetailsOrCommentsScreen(
     var editCommentDraft by remember { mutableStateOf("") }
     var showEditPostDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var sortOrder by remember(postId) { mutableStateOf(CommentSortOrder.MOST_RELEVANT) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var expandedThreadIds by remember(postId) { mutableStateOf(setOf<String>()) }
     val commentFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val isOwnPost = post.authorId == state.currentUser.id
+
+    // Group into top-level comments + child replies by parentCommentId
+    val commentIds = remember(postComments) { postComments.map { it.id }.toSet() }
+    val repliesByParent = remember(postComments, commentIds) {
+        postComments
+            .filter { !it.parentCommentId.isNullOrBlank() && it.parentCommentId in commentIds }
+            .groupBy { it.parentCommentId!! }
+    }
+    val topLevelComments = remember(postComments, sortOrder, repliesByParent, commentIds) {
+        val roots = postComments.filter { it.parentCommentId.isNullOrBlank() || it.parentCommentId !in commentIds }
+        when (sortOrder) {
+            CommentSortOrder.MOST_RELEVANT -> roots.sortedByDescending {
+                it.likesCount * 2 + (repliesByParent[it.id]?.size ?: 0)
+            }
+            CommentSortOrder.NEWEST -> roots.sortedByDescending { it.rawCreatedAt.orEmpty() }
+            CommentSortOrder.ALL_COMMENTS -> roots
+        }
+    }
+
+    fun submitComment() {
+        val clean = commentDraft.trim()
+        if (clean.isEmpty()) return
+        val parentId = replyTargetComment?.let { target ->
+            if (!target.parentCommentId.isNullOrBlank() && target.parentCommentId in commentIds) {
+                target.parentCommentId
+            } else {
+                target.id
+            }
+        }
+        onAddComment(clean, parentId, replyTargetComment?.authorName)
+        if (parentId != null) {
+            expandedThreadIds = expandedThreadIds + parentId
+        }
+        commentDraft = ""
+        replyTargetComment = null
+        keyboardController?.hide()
+    }
 
     LaunchedEffect(isCommentsFocused) {
         if (isCommentsFocused) {
+            runCatching { listState.scrollToItem(1) }
             runCatching { commentFocusRequester.requestFocus() }
             keyboardController?.show()
         }
@@ -1074,187 +1145,202 @@ fun PostDetailsOrCommentsScreen(
         ) {
             AppHeader(
                 title = if (isCommentsFocused) "Comments" else "Post Details",
-                subtitle = "${postComments.size} comments",
+                subtitle = if (postComments.size == 1) "1 comment" else "${postComments.size} comments",
                 onBackClick = onBackClick
             )
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item {
-                    if (isCommentsFocused) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(post.authorName, style = MaterialTheme.typography.titleSmall, color = PrimaryBlue)
-                                Spacer(Modifier.height(4.dp))
-                                Text(post.content, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                    } else {
-                        NewsPostCard(
-                            post = post,
-                            author = author,
-                            onPostClick = {},
-                            onAuthorClick = {
-                                if (!isOwnPost) onOpenAuthorProfile(post.authorId)
-                            },
-                            onLikeClick = onTogglePostLike,
-                            onCommentClick = {
+                item(key = "post_header_card") {
+                    NewsPostCard(
+                        post = post,
+                        author = author,
+                        onPostClick = {},
+                        onAuthorClick = {
+                            if (!isOwnPost) onOpenAuthorProfile(post.authorId)
+                        },
+                        onLikeClick = onTogglePostLike,
+                        onCommentClick = {
+                            scope.launch {
+                                listState.animateScrollToItem(1)
                                 runCatching { commentFocusRequester.requestFocus() }
                                 keyboardController?.show()
-                            },
-                            onShareClick = onSharePost,
-                            onSaveClick = onTogglePostSave,
-                            onPollVote = onPollVote,
-                            isOwnPost = isOwnPost,
-                            onEditClick = if (isOwnPost) { { showEditPostDialog = true } } else null,
-                            onDeleteClick = if (isOwnPost) { { showDeleteConfirm = true } } else null,
-                            onReportClick = if (!isOwnPost) { { onReportPost("Reported from post details") } } else null
-                        )
-                    }
-                }
-
-                item {
-                    Text(
-                        text = "Comments (${postComments.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground
+                            }
+                        },
+                        onViewCommentsClick = {
+                            scope.launch { listState.animateScrollToItem(1) }
+                        },
+                        onShareClick = onSharePost,
+                        onSaveClick = onTogglePostSave,
+                        onPollVote = onPollVote,
+                        isOwnPost = isOwnPost,
+                        onEditClick = if (isOwnPost) { { showEditPostDialog = true } } else null,
+                        onDeleteClick = if (isOwnPost) { { showDeleteConfirm = true } } else null,
+                        onReportClick = if (!isOwnPost) { { onReportPost("Reported from post details") } } else null
                     )
                 }
 
-                if (postComments.isEmpty()) {
-                    item {
-                        EmptyState(
-                            icon = Icons.Filled.Newspaper,
-                            title = "Be the first to comment",
-                            subtitle = "Share your thoughts with the community below."
-                        )
-                    }
-                } else {
-                    items(postComments, key = { it.id }) { comment ->
-                        val cAuthor = state.users.find { it.id == comment.authorId }
-                            ?: if (comment.authorId == state.currentUser.id) state.currentUser else null
-                        val isOwnComment = comment.authorId == state.currentUser.id
-                        CommentCard(
-                            comment = comment,
-                            author = cAuthor,
-                            onLikeClick = { onToggleCommentLike(comment.id) },
-                            onReplyClick = {
-                                replyTargetComment = comment
-                                runCatching { commentFocusRequester.requestFocus() }
-                                keyboardController?.show()
-                            },
-                            isOwnComment = isOwnComment,
-                            onEditClick = if (isOwnComment) {
-                                {
-                                    editingComment = comment
-                                    editCommentDraft = comment.text
+                // "Most Relevant ▾" sort dropdown + Inline pill comment composer (matching reference layout)
+                item(key = "comments_sort_and_composer") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { sortMenuExpanded = true }
+                                    .padding(horizontal = 4.dp, vertical = 3.dp)
+                                    .testTag("comment_sort_dropdown")
+                            ) {
+                                Text(
+                                    text = sortOrder.label,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = "Sort comments",
+                                    tint = PrimaryBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false }
+                            ) {
+                                CommentSortOrder.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = option.label,
+                                                fontWeight = if (option == sortOrder) {
+                                                    androidx.compose.ui.text.font.FontWeight.Bold
+                                                } else {
+                                                    androidx.compose.ui.text.font.FontWeight.Normal
+                                                },
+                                                color = if (option == sortOrder) PrimaryBlue else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            sortOrder = option
+                                            sortMenuExpanded = false
+                                        }
+                                    )
                                 }
-                            } else null,
-                            onDeleteClick = if (isOwnComment) {
-                                { onDeleteComment(comment.id) }
-                            } else null
+                            }
+                        }
+
+                        SocialCommentComposerBar(
+                            currentUser = state.currentUser,
+                            value = commentDraft,
+                            onValueChange = { commentDraft = it },
+                            onSend = { submitComment() },
+                            replyToName = replyTargetComment?.authorName,
+                            onCancelReply = { replyTargetComment = null },
+                            focusRequester = commentFocusRequester
                         )
                     }
                 }
-            }
 
-            // Comment Composer
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    if (replyTargetComment != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Replying to ${replyTargetComment?.authorName}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = PrimaryBlue
-                            )
-                            Text(
-                                text = "Cancel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SecondaryText,
-                                modifier = Modifier.clickable { replyTargetComment = null }
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ProfileAvatar(
-                            name = state.currentUser.fullName.ifBlank { "You" },
-                            size = 36.dp,
-                            photoRes = state.currentUser.photoRes,
-                            avatarUrl = state.currentUser.avatarUrl
+                if (topLevelComments.isEmpty()) {
+                    item(key = "comments_empty") {
+                        EmptyState(
+                            icon = Icons.Filled.Newspaper,
+                            title = "Be the first to comment",
+                            subtitle = "Write a comment above to start the conversation."
                         )
-                        OutlinedTextField(
-                            value = commentDraft,
-                            onValueChange = { commentDraft = it },
-                            placeholder = { Text("Write a comment...") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(22.dp),
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Sentences,
-                                imeAction = ImeAction.Send
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (commentDraft.isNotBlank()) {
-                                        onAddComment(
-                                            commentDraft,
-                                            replyTargetComment?.id,
-                                            replyTargetComment?.authorName
+                    }
+                } else {
+                    items(topLevelComments, key = { it.id }) { comment ->
+                        val cAuthor = state.users.find { it.id == comment.authorId }
+                            ?: if (comment.authorId == state.currentUser.id) state.currentUser else null
+                        val isOwnComment = comment.authorId == state.currentUser.id
+                        val replies = repliesByParent[comment.id].orEmpty()
+                        val isExpanded = comment.id in expandedThreadIds
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SocialCommentBubble(
+                                comment = comment,
+                                author = cAuthor,
+                                onLikeClick = { onToggleCommentLike(comment.id) },
+                                onReplyClick = {
+                                    replyTargetComment = comment
+                                    scope.launch {
+                                        listState.animateScrollToItem(1)
+                                        runCatching { commentFocusRequester.requestFocus() }
+                                        keyboardController?.show()
+                                    }
+                                },
+                                isReply = false,
+                                isOwnComment = isOwnComment,
+                                onEditClick = if (isOwnComment) {
+                                    {
+                                        editingComment = comment
+                                        editCommentDraft = comment.text
+                                    }
+                                } else null,
+                                onDeleteClick = if (isOwnComment) {
+                                    { onDeleteComment(comment.id) }
+                                } else null
+                            )
+
+                            if (replies.isNotEmpty()) {
+                                if (isExpanded) {
+                                    replies.forEach { reply ->
+                                        val rAuthor = state.users.find { it.id == reply.authorId }
+                                            ?: if (reply.authorId == state.currentUser.id) state.currentUser else null
+                                        val isOwnReply = reply.authorId == state.currentUser.id
+                                        SocialCommentBubble(
+                                            comment = reply,
+                                            author = rAuthor,
+                                            onLikeClick = { onToggleCommentLike(reply.id) },
+                                            onReplyClick = {
+                                                replyTargetComment = reply
+                                                scope.launch {
+                                                    listState.animateScrollToItem(1)
+                                                    runCatching { commentFocusRequester.requestFocus() }
+                                                    keyboardController?.show()
+                                                }
+                                            },
+                                            isReply = true,
+                                            isOwnComment = isOwnReply,
+                                            onEditClick = if (isOwnReply) {
+                                                {
+                                                    editingComment = reply
+                                                    editCommentDraft = reply.text
+                                                }
+                                            } else null,
+                                            onDeleteClick = if (isOwnReply) {
+                                                { onDeleteComment(reply.id) }
+                                            } else null
                                         )
-                                        commentDraft = ""
-                                        replyTargetComment = null
-                                        keyboardController?.hide()
                                     }
                                 }
-                            ),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = PrimaryBlue,
-                                unfocusedBorderColor = BorderBlue
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(commentFocusRequester)
-                        )
-                        IconButton(
-                            onClick = {
-                                if (commentDraft.isNotBlank()) {
-                                    onAddComment(
-                                        commentDraft,
-                                        replyTargetComment?.id,
-                                        replyTargetComment?.authorName
-                                    )
-                                    commentDraft = ""
-                                    replyTargetComment = null
-                                }
-                            },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(LoyalChatPrimaryGradient)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Post comment", tint = PureWhite)
+                                CommentRepliesToggleRow(
+                                    repliesCount = replies.size,
+                                    expanded = isExpanded,
+                                    onClick = {
+                                        expandedThreadIds = if (isExpanded) {
+                                            expandedThreadIds - comment.id
+                                        } else {
+                                            expandedThreadIds + comment.id
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }

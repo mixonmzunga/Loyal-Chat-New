@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -424,6 +425,12 @@ internal fun PhotoCollageLayout(
     onPhotoClick: (Int) -> Unit,
     onRemoveClick: ((Int) -> Unit)?
 ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val singleHeight = (maxWidth * 0.68f).coerceIn(195.dp, 380.dp)
+        val pairHeight = (maxWidth * 0.62f).coerceIn(180.dp, 340.dp)
+        val trioHeight = (maxWidth * 0.70f).coerceIn(200.dp, 370.dp)
+        val quadHeight = (maxWidth * 0.74f).coerceIn(215.dp, 390.dp)
+
     when (models.size) {
         1 -> {
             CollageTile(
@@ -433,14 +440,14 @@ internal fun PhotoCollageLayout(
                 onRemove = onRemoveClick?.let { { it(0) } },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(238.dp)
+                    .height(singleHeight)
             )
         }
         2 -> {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(220.dp),
+                    .height(pairHeight),
                 horizontalArrangement = Arrangement.spacedBy(CollageGap)
             ) {
                 CollageTile(
@@ -467,7 +474,7 @@ internal fun PhotoCollageLayout(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(246.dp),
+                    .height(trioHeight),
                 horizontalArrangement = Arrangement.spacedBy(CollageGap)
             ) {
                 CollageTile(
@@ -511,7 +518,7 @@ internal fun PhotoCollageLayout(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(262.dp),
+                    .height(quadHeight),
                 verticalArrangement = Arrangement.spacedBy(CollageGap)
             ) {
                 Row(
@@ -567,6 +574,7 @@ internal fun PhotoCollageLayout(
                 }
             }
         }
+    }
     }
 }
 

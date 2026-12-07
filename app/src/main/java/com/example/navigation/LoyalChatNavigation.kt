@@ -1,8 +1,12 @@
 package com.example.navigation
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -14,15 +18,19 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +51,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.model.CallType
+import com.example.notifications.LoyalChatNotificationManager
+import com.example.notifications.NotificationIntentBus
+import com.example.notifications.PendingAppNotificationAction
 import com.example.state.AuthNavigationTarget
 import com.example.state.LoyalChatUiState
 import com.example.state.LoyalChatViewModel
@@ -60,6 +71,7 @@ import com.example.ui.screens.ContactDetailsScreen
 import com.example.ui.screens.CreateGroupScreen
 import com.example.ui.screens.CreatePostScreen
 import com.example.ui.screens.EditProfileScreen
+import com.example.ui.screens.EmailAuthScreen
 import com.example.ui.screens.FollowersFollowingScreen
 import com.example.ui.screens.GroupInfoScreen
 import com.example.ui.screens.GroupMembersScreen
@@ -83,6 +95,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SignInScreen
 import com.example.ui.screens.SignUpScreen
 import com.example.ui.screens.SplashScreen
+import com.example.ui.screens.SuperAdminScreen
 import com.example.ui.screens.TrendingNewsScreen
 import com.example.ui.screens.UserProfilePreviewScreen
 import com.example.ui.theme.LoyalChatAppBackground
@@ -125,6 +138,7 @@ object LoyalChatRoutes {
     const val ABOUT_LOYALCHAT = "about_loyalchat"
     const val TERMS_OF_SERVICE = "terms_of_service"
     const val PRIVACY_POLICY = "privacy_policy"
+    const val SUPER_ADMIN = "super_admin"
 
     fun chat(conversationId: String) = "chat/$conversationId"
     fun contactDetails(userId: String) = "contact_details/$userId"
@@ -158,6 +172,82 @@ fun LoyalChatApp(
     val activity = remember(context) { context.findActivity() }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+
+    val pendingNotifAction by NotificationIntentBus.pendingAction.collectAsStateWithLifecycle()
+    var showAlertSetupPrompt by rememberSaveable { mutableStateOf(false) }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, state.isAuthenticated, state.currentUser.id) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> viewModel.onAppForegrounded()
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(state.isAuthenticated, state.needsProfileCompletion, state.isLoadingInitial, currentRoute) {
+        if (state.isAuthenticated &&
+            !state.needsProfileCompletion &&
+            !state.isLoadingInitial &&
+            currentRoute == LoyalChatRoutes.MAIN &&
+            !com.example.notifications.NotificationPrefsCache.hasCompletedAlertSetupPrompt(context)
+        ) {
+            val needsNotif = !LoyalChatNotificationManager.hasNotificationPermission(context)
+            val needsFullScreen = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                !LoyalChatNotificationManager.canUseFullScreenIntent(context)
+            val needsBattery = !LoyalChatNotificationManager.isBatteryUnrestricted(context)
+            if (needsNotif || needsFullScreen || needsBattery) {
+                kotlinx.coroutines.delay(500L)
+                showAlertSetupPrompt = true
+            } else {
+                com.example.notifications.NotificationPrefsCache.markAlertSetupPromptShown(context)
+            }
+        }
+    }
+
+    LaunchedEffect(pendingNotifAction, state.isAuthenticated, state.currentUser.id) {
+        val action = pendingNotifAction ?: return@LaunchedEffect
+        when (action) {
+            is PendingAppNotificationAction.DeclineCall -> {
+                viewModel.declineIncomingCallFromNotification(action.callId, action.roomTopic)
+                NotificationIntentBus.consume()
+            }
+            is PendingAppNotificationAction.IncomingCall -> {
+                if (state.isAuthenticated) {
+                    viewModel.handleIncomingCallFromNotification(action.payload, action.autoAccept)
+                    NotificationIntentBus.consume()
+                }
+            }
+            is PendingAppNotificationAction.OpenChat -> {
+                if (state.isAuthenticated && state.currentUser.id.isNotBlank()) {
+                    navController.navigate(LoyalChatRoutes.chat(action.conversationId)) {
+                        launchSingleTop = true
+                    }
+                    NotificationIntentBus.consume()
+                }
+            }
+            is PendingAppNotificationAction.OpenPost -> {
+                if (state.isAuthenticated && state.currentUser.id.isNotBlank()) {
+                    navController.navigate(LoyalChatRoutes.postDetails(action.postId)) {
+                        launchSingleTop = true
+                    }
+                    NotificationIntentBus.consume()
+                }
+            }
+            PendingAppNotificationAction.OpenNotifications -> {
+                if (state.isAuthenticated && state.currentUser.id.isNotBlank()) {
+                    navController.navigate(LoyalChatRoutes.NOTIFICATIONS) {
+                        launchSingleTop = true
+                    }
+                    NotificationIntentBus.consume()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(state.statusBannerMessage) {
         val msg = state.statusBannerMessage
@@ -195,9 +285,11 @@ fun LoyalChatApp(
                 viewModel.consumeAuthNavigation()
             }
             AuthNavigationTarget.MAIN -> {
-                currentMainTab = MainTab.HOME
-                navController.navigate(LoyalChatRoutes.MAIN) {
-                    popUpTo(navController.graph.startDestinationId) { inclusive = true }
+                if (currentRoute != LoyalChatRoutes.SUPER_ADMIN) {
+                    currentMainTab = MainTab.HOME
+                    navController.navigate(LoyalChatRoutes.MAIN) {
+                        popUpTo(navController.graph.startDestinationId) { inclusive = true }
+                    }
                 }
                 viewModel.consumeAuthNavigation()
             }
@@ -213,7 +305,8 @@ fun LoyalChatApp(
             LoyalChatRoutes.VERIFY,
             LoyalChatRoutes.SIGNIN,
             LoyalChatRoutes.TERMS_OF_SERVICE,
-            LoyalChatRoutes.PRIVACY_POLICY
+            LoyalChatRoutes.PRIVACY_POLICY,
+            LoyalChatRoutes.SUPER_ADMIN
         )
         if (!state.isAuthChecking && currentRoute != null && currentRoute !in publicRoutes) {
             if (!state.isAuthenticated) {
@@ -256,28 +349,32 @@ fun LoyalChatApp(
                 }
 
                 composable(LoyalChatRoutes.SIGNUP) {
-                    SignUpScreen(
+                    EmailAuthScreen(
+                        initialIsRegister = true,
                         fullName = state.authFullName,
-                        phoneNumber = state.authPhoneNumber,
-                        selectedCountry = state.selectedCountry,
+                        email = state.authEmail,
+                        password = state.authPassword,
+                        isBusy = state.isAuthBusy,
+                        isSyncingWorkspace = state.isAuthenticated && state.isLoadingInitial,
+                        errorMessage = state.authErrorMessage,
+                        infoMessage = state.authInfoMessage,
                         onFullNameChange = viewModel::updateAuthFullName,
-                        onPhoneChange = viewModel::updateAuthPhone,
-                        onCountrySelect = viewModel::selectCountry,
-                        onContinueClick = {
+                        onEmailChange = viewModel::updateAuthEmail,
+                        onPasswordChange = viewModel::updateAuthPassword,
+                        onSignInClick = viewModel::signInWithEmail,
+                        onRegisterClick = viewModel::signUpWithEmail,
+                        onGoogleSignInClick = {
                             if (activity != null) {
-                                viewModel.startPhoneAuth(activity = activity, isSignUp = true)
+                                viewModel.signInWithGoogle(activity)
                             } else {
-                                viewModel.showBanner("Unable to access host Activity for SMS verification.")
+                                viewModel.showBanner("Unable to launch Google Sign-In on this screen.")
                             }
                         },
-                        onSignInLinkClick = {
-                            viewModel.clearVerificationError()
-                            navController.navigate(LoyalChatRoutes.SIGNIN)
-                        },
-                        isBackendConfigured = state.isBackendConfigured,
-                        verificationState = state.verificationState,
-                        e164Preview = viewModel.previewE164Phone(),
-                        onClearError = viewModel::clearVerificationError
+                        onForgotPasswordSubmit = viewModel::sendPasswordResetEmail,
+                        onClearMessages = viewModel::clearAuthMessages,
+                        onOpenTerms = { navController.navigate(LoyalChatRoutes.TERMS_OF_SERVICE) },
+                        onOpenPrivacy = { navController.navigate(LoyalChatRoutes.PRIVACY_POLICY) },
+                        onOpenSuperAdmin = { navController.navigate(LoyalChatRoutes.SUPER_ADMIN) }
                     )
                 }
 
@@ -308,35 +405,41 @@ fun LoyalChatApp(
                 }
 
                 composable(LoyalChatRoutes.SIGNIN) {
-                    SignInScreen(
-                        selectedCountry = state.selectedCountry,
-                        phoneNumber = state.authPhoneNumber,
-                        onCountrySelect = viewModel::selectCountry,
-                        onPhoneChange = viewModel::updateAuthPhone,
-                        onContinueClick = {
+                    EmailAuthScreen(
+                        initialIsRegister = false,
+                        fullName = state.authFullName,
+                        email = state.authEmail,
+                        password = state.authPassword,
+                        isBusy = state.isAuthBusy,
+                        isSyncingWorkspace = state.isAuthenticated && state.isLoadingInitial,
+                        errorMessage = state.authErrorMessage,
+                        infoMessage = state.authInfoMessage,
+                        onFullNameChange = viewModel::updateAuthFullName,
+                        onEmailChange = viewModel::updateAuthEmail,
+                        onPasswordChange = viewModel::updateAuthPassword,
+                        onSignInClick = viewModel::signInWithEmail,
+                        onRegisterClick = viewModel::signUpWithEmail,
+                        onGoogleSignInClick = {
                             if (activity != null) {
-                                viewModel.startPhoneAuth(activity = activity, isSignUp = false)
+                                viewModel.signInWithGoogle(activity)
                             } else {
-                                viewModel.showBanner("Unable to access host Activity for SMS verification.")
+                                viewModel.showBanner("Unable to launch Google Sign-In on this screen.")
                             }
                         },
-                        onSignUpLinkClick = {
-                            viewModel.clearVerificationError()
-                            if (!navController.popBackStack(LoyalChatRoutes.SIGNUP, inclusive = false)) {
-                                navController.navigate(LoyalChatRoutes.SIGNUP)
-                            }
-                        },
-                        isBackendConfigured = state.isBackendConfigured,
-                        verificationState = state.verificationState,
-                        e164Preview = viewModel.previewE164Phone(),
-                        onClearError = viewModel::clearVerificationError
+                        onForgotPasswordSubmit = viewModel::sendPasswordResetEmail,
+                        onClearMessages = viewModel::clearAuthMessages,
+                        onOpenTerms = { navController.navigate(LoyalChatRoutes.TERMS_OF_SERVICE) },
+                        onOpenPrivacy = { navController.navigate(LoyalChatRoutes.PRIVACY_POLICY) },
+                        onOpenSuperAdmin = { navController.navigate(LoyalChatRoutes.SUPER_ADMIN) }
                     )
                 }
 
                 composable(LoyalChatRoutes.COMPLETE_PROFILE) {
                     CompleteProfileScreen(
                         initialFullName = state.verificationState.fullNameForSignUp.ifBlank { state.authFullName },
-                        phoneE164 = state.verificationState.phoneE164.ifBlank { state.currentUser.phone },
+                        phoneE164 = state.authEmail.ifBlank {
+                            state.verificationState.phoneE164.ifBlank { state.currentUser.phone }
+                        },
                         isSaving = state.isProfileSaving,
                         isUsernameAvailable = state.isUsernameAvailable,
                         onUsernameChangeCheck = viewModel::checkUsernameAvailability,
@@ -418,12 +521,12 @@ fun LoyalChatApp(
                         onVoiceCallClick = {
                             val targetId = conv?.primaryUserId ?: convId
                             val name = conv?.title ?: "LoyalChat Contact"
-                            viewModel.startCall(targetId, name, CallType.VOICE, conv?.participantIds.orEmpty())
+                            viewModel.startCall(targetId, name, CallType.VOICE, conv?.participantIds.orEmpty(), conversationId = convId)
                         },
                         onVideoCallClick = {
                             val targetId = conv?.primaryUserId ?: convId
                             val name = conv?.title ?: "LoyalChat Contact"
-                            viewModel.startCall(targetId, name, CallType.VIDEO, conv?.participantIds.orEmpty())
+                            viewModel.startCall(targetId, name, CallType.VIDEO, conv?.participantIds.orEmpty(), conversationId = convId)
                         },
                         onOpenContactDetails = { userId ->
                             navController.navigate(LoyalChatRoutes.contactDetails(userId))
@@ -435,7 +538,8 @@ fun LoyalChatApp(
                             navController.navigate(LoyalChatRoutes.mediaGallery("Shared Media"))
                         },
                         onToggleFavorite = { viewModel.toggleFavoriteConversation(convId) },
-                        onToggleMute = { viewModel.toggleMuteConversation(convId) }
+                        onToggleMute = { viewModel.toggleMuteConversation(convId) },
+                        onTypingChange = { typing -> viewModel.notifyTyping(convId, typing) }
                     )
                 }
 
@@ -450,7 +554,11 @@ fun LoyalChatApp(
                                 }
                             }
                         },
-                        onCreateGroupClick = { navController.navigate(LoyalChatRoutes.CREATE_GROUP) }
+                        onCreateGroupClick = { navController.navigate(LoyalChatRoutes.CREATE_GROUP) },
+                        onViewProfile = { user ->
+                            navController.navigate(LoyalChatRoutes.userProfile(user.id))
+                        },
+                        onRefresh = viewModel::refreshWorkspace
                     )
                 }
 
@@ -859,7 +967,33 @@ fun LoyalChatApp(
                                     popUpTo(navController.graph.startDestinationId) { inclusive = true }
                                 }
                             }
-                        }
+                        },
+                        onSuperAdminClick = { navController.navigate(LoyalChatRoutes.SUPER_ADMIN) }
+                    )
+                }
+
+                composable(LoyalChatRoutes.SUPER_ADMIN) {
+                    SuperAdminScreen(
+                        uiState = state,
+                        onBack = { navController.popBackStack() },
+                        onInitGate = viewModel::initSuperAdminGate,
+                        onClaimCredentials = viewModel::claimSuperAdmin,
+                        onUnlock = viewModel::unlockSuperAdmin,
+                        onLock = viewModel::lockSuperAdmin,
+                        onUpdateCredentials = viewModel::updateSuperAdminCredentials,
+                        onRefresh = viewModel::refreshSuperAdminDashboard,
+                        onToggleUserStatus = viewModel::adminToggleUserStatus,
+                        onToggleUserVerified = viewModel::adminToggleUserVerified,
+                        onSetUserRole = viewModel::adminSetUserRole,
+                        onPurgeUserContent = viewModel::adminPurgeUserContent,
+                        onDeletePost = viewModel::adminDeletePost,
+                        onTogglePostTrending = viewModel::adminTogglePostTrending,
+                        onDeleteGroup = viewModel::adminDeleteGroup,
+                        onUpdateReportStatus = viewModel::adminUpdateReportStatus,
+                        onSendBroadcast = viewModel::adminSendBroadcast,
+                        onSaveAppSettings = viewModel::adminSaveAppSettings,
+                        onDismissMessages = viewModel::clearSuperAdminMessages,
+                        onConnectAccount = viewModel::adminConnectFirebaseAccount
                     )
                 }
 
@@ -880,7 +1014,8 @@ fun LoyalChatApp(
                     NotificationSettingsScreen(
                         state = state,
                         onBackClick = { navController.popBackStack() },
-                        onUpdatePrefs = viewModel::updateNotificationPrefs
+                        onUpdatePrefs = viewModel::updateNotificationPrefs,
+                        onTestBackgroundPush = viewModel::testClosedAppPush
                     )
                 }
 
@@ -951,6 +1086,15 @@ fun LoyalChatApp(
                 }
             }
 
+            if (showAlertSetupPrompt && state.isAuthenticated && state.activeCall == null) {
+                com.example.ui.components.AlertSetupPromptDialog(
+                    onDismiss = {
+                        com.example.notifications.NotificationPrefsCache.markAlertSetupPromptShown(context)
+                        showAlertSetupPrompt = false
+                    }
+                )
+            }
+
             // Non-intrusive Status Banner
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -994,13 +1138,19 @@ private fun MainShellScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
                 ) {
                     LoyalChatNavRail(
                         currentTab = currentMainTabOrDefault(currentTab),
                         unreadChatsCount = state.totalUnreadChatsCount,
                         onSelectTab = onSelectTab,
-                        modifier = Modifier.fillMaxHeight()
+                        modifier = Modifier
+                            .width(80.dp)
+                            .fillMaxHeight()
+                    )
+                    VerticalDivider(
+                        thickness = 0.6.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
                     )
                     Box(
                         modifier = Modifier
@@ -1008,11 +1158,13 @@ private fun MainShellScreen(
                             .fillMaxHeight(),
                         contentAlignment = Alignment.TopCenter
                     ) {
-                        val containerMod = if (currentTab == MainTab.CHATS) {
-                            Modifier.fillMaxSize()
-                        } else {
-                            Modifier
-                                .widthIn(max = 860.dp)
+                        val containerMod = when (currentTab) {
+                            MainTab.CHATS -> Modifier.fillMaxSize()
+                            MainTab.NEWS -> Modifier
+                                .widthIn(max = 700.dp)
+                                .fillMaxSize()
+                            MainTab.HOME, MainTab.PROFILE -> Modifier
+                                .widthIn(max = 780.dp)
                                 .fillMaxSize()
                         }
                         Box(modifier = containerMod) {
@@ -1116,7 +1268,8 @@ private fun MainTabContent(
             onDeletePost = viewModel::deletePost,
             onReportPost = { pid, reason -> viewModel.submitReport("post", pid, reason) },
             onRetrySync = viewModel::retryInitialSync,
-            onDismissError = viewModel::clearScreenError
+            onDismissError = viewModel::clearScreenError,
+            onRefresh = viewModel::refreshWorkspace
         )
 
         MainTab.CHATS -> {
@@ -1177,7 +1330,9 @@ private fun MainTabContent(
                 onOpenGroupInfo = { cid -> onNavigate(LoyalChatRoutes.groupInfo(cid)) },
                 onOpenSharedMedia = { onNavigate(LoyalChatRoutes.mediaGallery("Shared Media")) },
                 onToggleFavorite = viewModel::toggleFavoriteConversation,
-                onToggleMute = viewModel::toggleMuteConversation
+                onToggleMute = viewModel::toggleMuteConversation,
+                onRefresh = viewModel::refreshWorkspace,
+                onTypingChange = viewModel::notifyTyping
             )
         }
 

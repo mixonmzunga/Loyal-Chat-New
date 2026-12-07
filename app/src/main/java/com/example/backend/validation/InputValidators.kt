@@ -64,6 +64,7 @@ enum class StorageBucket(
 
 object InputValidators {
     private val e164Regex = Regex("^\\+[1-9][0-9]{6,14}$")
+    private val emailRegex = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
     private val usernameRegex = Regex("^[a-zA-Z0-9_.]{3,32}$")
     private val otpRegex = Regex("^[0-9]{6}$")
 
@@ -132,11 +133,38 @@ object InputValidators {
         }
     }
 
-    fun generateDefaultUsername(fullName: String, phoneE164: String): String {
+    fun validateEmail(rawEmail: String): ValidationResult<String> {
+        val clean = rawEmail.trim().lowercase()
+        return when {
+            clean.isEmpty() -> ValidationResult.Invalid("Please enter your email address.")
+            clean.length > 254 -> ValidationResult.Invalid("Email address is too long.")
+            !emailRegex.matches(clean) -> ValidationResult.Invalid("Please enter a valid email address.")
+            else -> ValidationResult.Valid(clean)
+        }
+    }
+
+    fun validatePassword(rawPassword: String, isSignUp: Boolean): ValidationResult<String> {
+        return when {
+            rawPassword.isEmpty() -> ValidationResult.Invalid("Please enter your password.")
+            isSignUp && rawPassword.length < 6 ->
+                ValidationResult.Invalid("Password must be at least 6 characters.")
+            rawPassword.length > 128 ->
+                ValidationResult.Invalid("Password must be 128 characters or fewer.")
+            else -> ValidationResult.Valid(rawPassword)
+        }
+    }
+
+    fun generateDefaultUsername(fullName: String, identifier: String): String {
         val base = fullName.trim().lowercase().replace(Regex("[^a-z0-9]"), "")
             .take(18)
             .ifEmpty { "loyaluser" }
-        val suffix = phoneE164.filter { it.isDigit() }.takeLast(4).ifEmpty { "0001" }
+        val digits = identifier.filter { it.isDigit() }.takeLast(4)
+        val suffix = if (digits.length >= 4) {
+            digits
+        } else {
+            val hash = (identifier.lowercase().hashCode() and 0x7fffffff) % 9000 + 1000
+            hash.toString()
+        }
         return "${base}_$suffix".take(32)
     }
 

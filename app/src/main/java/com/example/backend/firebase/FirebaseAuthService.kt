@@ -4,11 +4,20 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
+import com.example.R
 import com.example.backend.BackendException
 import com.example.backend.validation.InputValidators
 import com.example.backend.validation.ValidationResult
 import com.example.config.BackendConfig
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseNetworkException
@@ -17,9 +26,11 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,9 +48,18 @@ import kotlin.coroutines.resume
 
 data class AuthUserSession(
     val firebaseUid: String,
-    val phoneNumber: String,
+    val phoneNumber: String = "",
+    val email: String = "",
+    val displayName: String = "",
     val isSignUpFlow: Boolean = false
-)
+) {
+    /**
+     * Unique contact identifier passed to Supabase upsert_my_profile(p_phone_number).
+     * Keeps phone-based legacy users untouched while uniquely identifying email/Google accounts.
+     */
+    val contactIdentifier: String
+        get() = phoneNumber.trim().ifBlank { email.trim().lowercase() }.ifBlank { "uid:$firebaseUid" }
+}
 
 enum class OtpStatus {
     IDLE,
@@ -78,6 +98,10 @@ interface PhoneAuthController : AuthTokenProvider {
     ): Result<Unit>
 
     suspend fun verifyOtp(code: String): Result<AuthUserSession>
+    suspend fun signInWithEmail(email: String, password: String): Result<AuthUserSession>
+    suspend fun signUpWithEmail(fullName: String, email: String, password: String): Result<AuthUserSession>
+    suspend fun sendPasswordReset(email: String): Result<Unit>
+    suspend fun signInWithGoogle(activity: Activity): Result<AuthUserSession>
     fun tickCountdown()
     fun clearVerificationError()
     fun resetVerification()
@@ -286,6 +310,178 @@ class FirebaseAuthService(
         }
     }
 
+    override suspend fun signInWithEmail(email: String, password: String): Result<AuthUserSession> {
+        val emailCheck = InputValidators.validateEmail(email)
+        if (emailCheck is ValidationResult.Invalid) {
+            return Result.failure(BackendException.ValidationException(emailCheck.message))
+        }
+        val passCheck = InputValidators.validatePassword(password, isSignUp = false)
+        if (passCheck is ValidationResult.Invalid) {
+            return Result.failure(BackendException.ValidationException(passCheck.message))
+        }
+        val cleanEmail = (emailCheck as ValidationResult.Valid).value
+        val validPassword = (passCheck as ValidationResult.Valid).value
+
+        return suspendCancellableCoroutine { cont ->
+            auth.signInWithEmailAndPassword(cleanEmail, validPassword)
+                .addOnSuccessListener { result ->
+                    val user = result.user
+                    if (user == null) {
+                        val err = BackendException.UnauthorizedException("Sign in did not return a user.")
+                        if (cont.isActive) cont.resume(Result.failure(err))
+                        return@addOnSuccessListener
+                    }
+                    val session = user.toSession(isSignUp = false)
+                    _currentSession.value = session
+                    if (cont.isActive) cont.resume(Result.success(session))
+                }
+                .addOnFailureListener { ex ->
+                    if (cont.isActive) cont.resume(Result.failure(mapFirebaseException(ex)))
+                }
+        }
+    }
+
+    override suspend fun signUpWithEmail(
+        fullName: String,
+        email: String,
+        password: String
+    ): Result<AuthUserSession> {
+        val nameCheck = InputValidators.validateFullName(fullName)
+        if (nameCheck is ValidationResult.Invalid) {
+            return Result.failure(BackendException.ValidationException(nameCheck.message))
+        }
+        val emailCheck = InputValidators.validateEmail(email)
+        if (emailCheck is ValidationResult.Invalid) {
+            return Result.failure(BackendException.ValidationException(emailCheck.message))
+        }
+        val passCheck = InputValidators.validatePassword(password, isSignUp = true)
+        if (passCheck is ValidationResult.Invalid) {
+            return Result.failure(BackendException.ValidationException(passCheck.message))
+        }
+        val cleanName = (nameCheck as ValidationResult.Valid).value
+        val cleanEmail = (emailCheck as ValidationResult.Valid).value
+        val validPassword = (passCheck as ValidationResult.Valid).value
+
+        return suspendCancellableCoroutine { cont ->
+            auth.createUserWithEmailAndPassword(cleanEmail, validPassword)
+                .addOnSuccessListener { result ->
+                    val user = result.user
+                    if (user == null) {
+                        val err = BackendException.UnauthorizedException("Account creation did not return a user.")
+                        if (cont.isActive) cont.resume(Result.failure(err))
+                        return@addOnSuccessListener
+                    }
+                    val profileUpdates = UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName)
+                        .build()
+                    user.updateProfile(profileUpdates)
+                        .addOnCompleteListener {
+                            runCatching { user.sendEmailVerification() }
+                            val session = AuthUserSession(
+                                firebaseUid = user.uid,
+                                phoneNumber = user.phoneNumber.orEmpty(),
+                                email = user.email.orEmpty().ifBlank { cleanEmail },
+                                displayName = cleanName,
+                                isSignUpFlow = true
+                            )
+                            _currentSession.value = session
+                            if (cont.isActive) cont.resume(Result.success(session))
+                        }
+                }
+                .addOnFailureListener { ex ->
+                    if (cont.isActive) cont.resume(Result.failure(mapFirebaseException(ex)))
+                }
+        }
+    }
+
+    override suspend fun sendPasswordReset(email: String): Result<Unit> {
+        val emailCheck = InputValidators.validateEmail(email)
+        if (emailCheck is ValidationResult.Invalid) {
+            return Result.failure(BackendException.ValidationException(emailCheck.message))
+        }
+        val cleanEmail = (emailCheck as ValidationResult.Valid).value
+        return suspendCancellableCoroutine { cont ->
+            auth.sendPasswordResetEmail(cleanEmail)
+                .addOnSuccessListener {
+                    if (cont.isActive) cont.resume(Result.success(Unit))
+                }
+                .addOnFailureListener { ex ->
+                    if (cont.isActive) cont.resume(Result.failure(mapFirebaseException(ex)))
+                }
+        }
+    }
+
+    override suspend fun signInWithGoogle(activity: Activity): Result<AuthUserSession> {
+        val webClientId = runCatching { activity.getString(R.string.default_web_client_id) }.getOrNull().orEmpty()
+        if (webClientId.isBlank()) {
+            return Result.failure(
+                BackendException.NotConfiguredException(
+                    "Google Sign-In is not configured for this build."
+                )
+            )
+        }
+        return try {
+            val credentialManager = CredentialManager.create(activity)
+            val googleOption = GetSignInWithGoogleOption.Builder(webClientId)
+                .build()
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(googleOption)
+                .build()
+            val response = credentialManager.getCredential(
+                context = activity,
+                request = request
+            )
+            val cred = response.credential
+            if (cred !is CustomCredential || cred.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                return Result.failure(
+                    BackendException.UnauthorizedException("Unexpected Google credential response.")
+                )
+            }
+            val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+            val firebaseCred = GoogleAuthProvider.getCredential(googleCred.idToken, null)
+
+            suspendCancellableCoroutine { cont ->
+                auth.signInWithCredential(firebaseCred)
+                    .addOnSuccessListener { result ->
+                        val user = result.user
+                        if (user == null) {
+                            val err = BackendException.UnauthorizedException("Google Sign-In did not return a user.")
+                            if (cont.isActive) cont.resume(Result.failure(err))
+                            return@addOnSuccessListener
+                        }
+                        val isNew = result.additionalUserInfo?.isNewUser == true
+                        val session = user.toSession(isSignUp = isNew).let { s ->
+                            if (s.displayName.isBlank() && !googleCred.displayName.isNullOrBlank()) {
+                                s.copy(displayName = googleCred.displayName.orEmpty())
+                            } else s
+                        }
+                        _currentSession.value = session
+                        if (cont.isActive) cont.resume(Result.success(session))
+                    }
+                    .addOnFailureListener { ex ->
+                        if (cont.isActive) cont.resume(Result.failure(mapFirebaseException(ex)))
+                    }
+            }
+        } catch (_: GetCredentialCancellationException) {
+            Result.failure(BackendException.ValidationException("Google sign-in was cancelled."))
+        } catch (_: NoCredentialException) {
+            Result.failure(
+                BackendException.NotConfiguredException(
+                    "No Google account found on this device. Add a Google account in device Settings or sign in with email and password."
+                )
+            )
+        } catch (ex: GetCredentialException) {
+            Result.failure(
+                BackendException.UnauthorizedException(
+                    ex.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                        ?: "Google Sign-In could not be completed. Try email and password instead."
+                )
+            )
+        } catch (t: Throwable) {
+            Result.failure(mapFirebaseException(t))
+        }
+    }
+
     override suspend fun getIdToken(forceRefresh: Boolean): String? {
         val user = auth.currentUser ?: return null
         val token = fetchFirebaseToken(user, forceRefresh) ?: return null
@@ -367,6 +563,8 @@ class FirebaseAuthService(
         AuthUserSession(
             firebaseUid = uid,
             phoneNumber = phoneNumber.orEmpty(),
+            email = email.orEmpty(),
+            displayName = displayName.orEmpty(),
             isSignUpFlow = isSignUp
         )
 
@@ -403,7 +601,41 @@ class FirebaseAuthService(
                     lowerMsg.contains("operation_not_allowed") ||
                     lowerMsg.contains("operation is not allowed") ->
                     BackendException.NotConfiguredException(
-                        "Phone Sign-In is disabled or restricted in Firebase Console (code 17006). Enable Authentication -> Sign-in method -> Phone for project gen-lang-client-0598048525 and allow your SMS region (+265)."
+                        "This sign-in method is not enabled in Firebase Console yet. Enable Email/Password (and Google) under Authentication -> Sign-in method for project gen-lang-client-0598048525."
+                    )
+
+                code == "ERROR_INVALID_EMAIL" ->
+                    BackendException.ValidationException(
+                        "Please enter a valid email address."
+                    )
+
+                code == "ERROR_WRONG_PASSWORD" ||
+                    code == "ERROR_USER_NOT_FOUND" ||
+                    code == "ERROR_INVALID_CREDENTIAL" ||
+                    lowerMsg.contains("invalid_login_credentials") ||
+                    lowerMsg.contains("supplied auth credential is incorrect") ->
+                    BackendException.UnauthorizedException(
+                        "Incorrect email or password. Please check your details and try again."
+                    )
+
+                code == "ERROR_EMAIL_ALREADY_IN_USE" ->
+                    BackendException.ConflictException(
+                        "An account with this email already exists. Try signing in instead."
+                    )
+
+                code == "ERROR_WEAK_PASSWORD" ->
+                    BackendException.ValidationException(
+                        "Password is too weak. Use at least 6 characters with letters and numbers."
+                    )
+
+                code == "ERROR_USER_DISABLED" ->
+                    BackendException.UnauthorizedException(
+                        "This account has been disabled. Contact support for help."
+                    )
+
+                code == "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
+                    BackendException.ConflictException(
+                        "An account already exists with this email using a different sign-in method."
                     )
 
                 code == "ERROR_INVALID_VERIFICATION_CODE" ->
@@ -413,7 +645,7 @@ class FirebaseAuthService(
 
                 code == "ERROR_SESSION_EXPIRED" ->
                     BackendException.UnauthorizedException(
-                        "Verification code expired. Tap Resend Code to get a new SMS."
+                        "Verification session expired. Please try again."
                     )
 
                 code == "ERROR_INVALID_PHONE_NUMBER" ->
@@ -426,7 +658,7 @@ class FirebaseAuthService(
                     lowerMsg.contains("quota exceeded") ||
                     lowerMsg.contains("too many requests") ->
                     BackendException.ValidationException(
-                        "SMS verification quota or rate limit reached. Wait a moment or use a Firebase Console Test Phone Number."
+                        "Too many attempts right now. Please wait a moment and try again."
                     )
 
                 code == "ERROR_APP_NOT_AUTHORIZED" ||
@@ -439,12 +671,12 @@ class FirebaseAuthService(
                     lowerMsg.contains("app verification") ||
                     lowerMsg.contains("not authorized") ->
                     BackendException.NotConfiguredException(
-                        "App verification via Play Integrity / reCAPTCHA failed on this device or emulator. Confirm SHA-1/SHA-256 fingerprints in Firebase Console or add a Test Phone Number under Phone Sign-In settings."
+                        "App verification failed on this device. Confirm SHA-1/SHA-256 fingerprints in Firebase Console."
                     )
 
                 else ->
                     BackendException.ServerException(
-                        msg.ifBlank { "Phone verification failed." }
+                        msg.ifBlank { "Authentication failed. Please try again." }
                     )
             }
         }
